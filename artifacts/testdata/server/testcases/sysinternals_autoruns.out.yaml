@@ -51,10 +51,22 @@ Output: []
 Query: LET Velo = "C:\\Program Files\\Velociraptor\\Velociraptor.exe"
 Output: []
 
-Query: LET Argv = SELECT regex_replace(source=join(array=argv, sep=" | "), re=Root, replace="ROOT") AS Argv FROM foreach(row=mock_replay(plugin="execve"))
+# Linux and Windows runs must give the same output: paths use
+# forward slashes and the temp folder (C:\Users\RUNNER~1\... on
+# Windows) is shown as ROOT.
+Query: LET Slashes(S) = regex_replace(source=S, re='\\\\', replace="/")
 Output: []
 
-Query: LET Logs = SELECT regex_replace(source=Log, re=Root, replace="ROOT") AS Log FROM test_read_logs() WHERE Log =~ "ERROR:|WARN:" AND NOT Log =~ "SELECT"
+Query: LET RootRe <= Slashes(S=Root)
+Output: []
+
+Query: LET Norm(S) = regex_replace(source=Slashes(S=S), re=RootRe, replace="ROOT")
+Output: []
+
+Query: LET Argv = SELECT Norm(S=join(array=argv, sep=" | ")) AS Argv FROM foreach(row=mock_replay(plugin="execve"))
+Output: []
+
+Query: LET Logs = SELECT Norm(S=Log) AS Log FROM test_read_logs() WHERE Log =~ "ERROR:|WARN:" AND NOT Log =~ "SELECT"
 Output: []
 
 # Live scan: the command line is unchanged.
@@ -83,7 +95,7 @@ Output: [
 Query: SELECT * FROM Argv
 Output: [
  {
-  "Argv": "C:\\Tools\\autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | *"
+  "Argv": "C:/Tools/autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | *"
  }
 ]
 
@@ -167,13 +179,13 @@ Output: [
 Query: SELECT * FROM Argv
 Output: [
  {
-  "Argv": "C:\\Tools\\autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/Default"
+  "Argv": "C:/Tools/autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/Default"
  },
  {
-  "Argv": "C:\\Tools\\autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/alice"
+  "Argv": "C:/Tools/autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/alice"
  },
  {
-  "Argv": "C:\\Tools\\autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/bob smith"
+  "Argv": "C:/Tools/autorunsc64.exe | -nobanner | -accepteula | -t | -a | * | -s | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/bob smith"
  }
 ]
 
@@ -200,7 +212,7 @@ Output: [
 Query: SELECT * FROM Argv
 Output: [
  {
-  "Argv": "C:\\Tools\\autorunsc64.exe | -nobanner | -accepteula | -t | -a | l | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/alice"
+  "Argv": "C:/Tools/autorunsc64.exe | -nobanner | -accepteula | -t | -a | l | -c | -h | -z | ROOT/img/Windows | ROOT/img/Users/alice"
  }
 ]
 
@@ -251,7 +263,7 @@ Output: [
   "Log": "Velociraptor: ERROR:autorunsc -z needs an elevated process to load the offline hives.\n"
  },
  {
-  "Log": "Velociraptor: ERROR:No System32\\config\\SOFTWARE under OfflineSystemRoot ROOT/img: set it to the Windows directory of the mounted image, e.g. F:\\Windows.\n"
+  "Log": "Velociraptor: ERROR:No System32/config/SOFTWARE under OfflineSystemRoot ROOT/img: set it to the Windows directory of the mounted image, e.g. F:/Windows.\n"
  },
  {
   "Log": "Velociraptor: ERROR:No offline profiles matched ROOT/img/Nobody/*/NTUSER.DAT: set OfflineUserProfileGlob to the NTUSER.DAT files to scan.\n"
@@ -289,16 +301,16 @@ Output: [
 Query: SELECT * FROM Logs
 Output: [
  {
-  "Log": "Velociraptor: ERROR:Skipped profile ROOT/img/Users/Default: autorunsc hives are still loaded ([HKEY_LOCAL_MACHINE\\autoruns.user]). Unload them with reg unload and collect again.\n"
+  "Log": "Velociraptor: ERROR:Skipped profile ROOT/img/Users/Default: autorunsc hives are still loaded ([HKEY_LOCAL_MACHINE/autoruns.user]). Unload them with reg unload and collect again.\n"
  },
  {
-  "Log": "Velociraptor: ERROR:Skipped profile ROOT/img/Users/alice: autorunsc hives are still loaded ([HKEY_LOCAL_MACHINE\\autoruns.user]). Unload them with reg unload and collect again.\n"
+  "Log": "Velociraptor: ERROR:Skipped profile ROOT/img/Users/alice: autorunsc hives are still loaded ([HKEY_LOCAL_MACHINE/autoruns.user]). Unload them with reg unload and collect again.\n"
  },
  {
-  "Log": "Velociraptor: ERROR:Skipped profile ROOT/img/Users/bob smith: autorunsc hives are still loaded ([HKEY_LOCAL_MACHINE\\autoruns.user]). Unload them with reg unload and collect again.\n"
+  "Log": "Velociraptor: ERROR:Skipped profile ROOT/img/Users/bob smith: autorunsc hives are still loaded ([HKEY_LOCAL_MACHINE/autoruns.user]). Unload them with reg unload and collect again.\n"
  },
  {
-  "Log": "Velociraptor: WARN:autorunsc hives are still loaded (HKEY_LOCAL_MACHINE\\autoruns.user). Unload them with reg unload before the next run.\n"
+  "Log": "Velociraptor: WARN:autorunsc hives are still loaded (HKEY_LOCAL_MACHINE/autoruns.user). Unload them with reg unload before the next run.\n"
  }
 ]
 

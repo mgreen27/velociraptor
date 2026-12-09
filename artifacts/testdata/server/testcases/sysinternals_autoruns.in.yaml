@@ -47,9 +47,16 @@ Queries:
 
   - LET Velo = "C:\\Program Files\\Velociraptor\\Velociraptor.exe"
 
-  - LET Argv = SELECT regex_replace(source=join(array=argv, sep=" | "), re=Root, replace="ROOT") AS Argv FROM foreach(row=mock_replay(plugin="execve"))
+  # Linux and Windows runs must give the same output: paths use
+  # forward slashes and the temp folder (C:\Users\RUNNER~1\... on
+  # Windows) is shown as ROOT.
+  - LET Slashes(S) = regex_replace(source=S, re='\\\\', replace="/")
+  - LET RootRe <= Slashes(S=Root)
+  - LET Norm(S) = regex_replace(source=Slashes(S=S), re=RootRe, replace="ROOT")
 
-  - LET Logs = SELECT regex_replace(source=Log, re=Root, replace="ROOT") AS Log FROM test_read_logs() WHERE Log =~ "ERROR:|WARN:" AND NOT Log =~ "SELECT"
+  - LET Argv = SELECT Norm(S=join(array=argv, sep=" | ")) AS Argv FROM foreach(row=mock_replay(plugin="execve"))
+
+  - LET Logs = SELECT Norm(S=Log) AS Log FROM test_read_logs() WHERE Log =~ "ERROR:|WARN:" AND NOT Log =~ "SELECT"
 
   # Live scan: the command line is unchanged.
   - LET _ <= Mock(Exe=Velo, IsAdmin=TRUE, Calls=[Call(Rows=[UserRow(Profile="HOST\\user", Entry="OneDrive", Image="c:\\users\\user\\onedrive.exe")])])

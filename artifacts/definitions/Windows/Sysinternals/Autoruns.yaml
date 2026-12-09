@@ -140,18 +140,26 @@ sources:
       LET Remapped <= NOT os_info[0].Exe
 
       -- Offline profiles, one autorunsc run each, in a stable order.
-      -- nosymlink keeps glob out of links such as "Default User": on
-      -- a mounted image their targets resolve on the analysis host.
+      -- The glob starts from its fixed leading folder: a glob listed
+      -- down from the drive root never matches 8.3 names such as
+      -- RUNNER~1. nosymlink keeps glob out of links such as
+      -- "Default User": on a mounted image their targets resolve on
+      -- the analysis host.
       LET ProfileGlob <= if(condition=OfflineSystemRoot,
-        then=OfflineUserProfileGlob ||
-          (dirname(path=OfflineSystemRoot) + "Users/*/NTUSER.DAT"))
+        then=OfflineUserProfileGlob || str(str=
+          dirname(path=OfflineSystemRoot) + "Users/*/NTUSER.DAT"))
 
       LET Profiles <= SELECT * FROM if(
         condition=OfflineSystemRoot AND NOT Remapped,
         then={
           SELECT OSPath.Dirname AS ProfilePath,
                  str(str=OSPath.Dirname) AS _SortKey
-          FROM glob(globs=ProfileGlob, nosymlink=TRUE)
+          FROM glob(
+            root=regex_replace(source=ProfileGlob,
+                               re='^([^*?[{]*)[\\\\/].*$', replace="$1"),
+            globs=regex_replace(source=ProfileGlob,
+                                re='^[^*?[{]*[\\\\/]', replace=""),
+            nosymlink=TRUE)
           WHERE NOT IsDir
           ORDER BY _SortKey
         })
