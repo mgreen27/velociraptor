@@ -1,0 +1,111 @@
+# Windows.Sysinternals.Autoruns with info(), FetchBinary and execve
+# mocked: the live command line, offline (-z) runs once per profile
+# with System-wide rows kept once, and the refusals on a remapped
+# (dead disk) client, a bad offline setup or hives left loaded.
+Queries:
+  # Pin the tools so launching the artifact downloads nothing.
+  - |
+    LET _ <= SELECT inventory_add(tool=_value, filename=_value + ".exe",
+             url='https://example.com/autorunsc.exe',
+             hash='083d7eee4ed40a3e5a35675503b0b6be0cb627b4cb1009d185a558a805f64153')
+    FROM foreach(row=["Autorun_386", "Autorun_amd64"])
+
+  - LET Root <= tempdir()
+
+  # A mounted image: the SOFTWARE hive and three profiles.
+  - |
+    LET _ <= SELECT copy(accessor="data", filename="x", create_directories=TRUE,
+                         dest=Root + "/img/" + _value)
+    FROM foreach(row=["Windows/System32/config/SOFTWARE",
+                      "Users/Default/NTUSER.DAT",
+                      "Users/alice/NTUSER.DAT",
+                      "Users/bob smith/NTUSER.DAT",
+                      "Users/Public/desktop.ini"])
+
+  - LET Header <= '"Time","Entry Location","Entry","Enabled","Category","Profile","Description","Signer","Company","Image Path","Version","Launch String","MD5","SHA-1","PESHA-1","PESHA-256","SHA-256","IMP"'
+
+  - |
+    LET Machine <= '''"20240101-000000","HKLM\System\CurrentControlSet\Control\Session Manager\BootExecute","","","Boot Execute","System-wide","","","","","","","","","","","",""
+    "20231215-150700","HKLM\System\CurrentControlSet\Control\Session Manager\BootExecute","autocheck autochk *","enabled","Boot Execute","System-wide","Auto Check Utility","(Verified) Microsoft Windows","Microsoft Corporation","c:\windows\system32\autochk.exe","10.0.19041.1","autocheck autochk *","","","","","",""'''
+
+  - |
+    LET UserRow(Profile, Entry, Image) = format(
+      format='"20240301-101010","HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","%v","enabled","Logon","%v","","","","%v","","%v","","","","","",""',
+      args=[Entry, Profile, Image, Image])
+
+  # One execve call: autorunsc -c writes UTF-16 CSV.
+  - LET Call(Rows) = (dict(Stdout=utf16_encode(string=format(format="%v\r\n%v\r\n%v", args=[Header, Machine, join(array=Rows, sep="\r\n")])), ReturnCode=0), )
+
+  - |
+    LET Mock(Exe, IsAdmin, Calls) = SELECT
+      mock(plugin="info", results=[dict(OS="windows", Architecture="amd64",
+                                        Exe=Exe, IsAdmin=IsAdmin)]),
+      mock(artifact=Artifact.Generic.Utils.FetchBinary,
+           results=[dict(OSPath="C:\\Tools\\autorunsc64.exe")]),
+      mock(plugin="execve", results=Calls)
+    FROM scope()
+
+  - LET Velo = "C:\\Program Files\\Velociraptor\\Velociraptor.exe"
+
+  - LET Argv = SELECT regex_replace(source=join(array=argv, sep=" | "), re=Root, replace="ROOT") AS Argv FROM foreach(row=mock_replay(plugin="execve"))
+
+  - LET Logs = SELECT regex_replace(source=Log, re=Root, replace="ROOT") AS Log FROM test_read_logs() WHERE Log =~ "ERROR:|WARN:" AND NOT Log =~ "SELECT"
+
+  # Live scan: the command line is unchanged.
+  - LET _ <= Mock(Exe=Velo, IsAdmin=TRUE, Calls=[Call(Rows=[UserRow(Profile="HOST\\user", Entry="OneDrive", Image="c:\\users\\user\\onedrive.exe")])])
+  - SELECT Entry, Category, get(field="Profile") AS Profile FROM Artifact.Windows.Sysinternals.Autoruns()
+  - SELECT * FROM Argv
+
+  # Live scan on a remapped client: refused, nothing runs.
+  - LET _ <= mock_clear()
+  - LET _ <= Mock(Exe="", IsAdmin=TRUE, Calls=[Call(Rows=[])])
+  - SELECT * FROM Artifact.Windows.Sysinternals.Autoruns()
+  - SELECT len(list=mock_replay(plugin="execve")) AS ExecveCalls FROM scope()
+  - SELECT * FROM Logs
+
+  # Offline: one run per profile in sorted order (Default, alice,
+  # bob smith), System-wide rows kept once.
+  - LET _ <= mock_clear()
+  - |
+    LET _ <= Mock(Exe=Velo, IsAdmin=TRUE, Calls=[
+      Call(Rows=[UserRow(Profile="Default", Entry="OneDrive", Image="c:\\users\\default\\onedrive.exe")]),
+      Call(Rows=[UserRow(Profile="alice", Entry="OneDrive", Image="c:\\users\\alice\\onedrive.exe"),
+                 UserRow(Profile="alice", Entry="updater", Image="c:\\users\\alice\\appdata\\roaming\\upd.exe")]),
+      Call(Rows=[UserRow(Profile="bob smith", Entry="OneDrive", Image="c:\\users\\bob smith\\onedrive.exe")])])
+  - SELECT Entry, Category, get(field="Profile") AS Profile, OfflineUserProfile.Basename AS OfflineUserProfile FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img/Windows/")
+  - SELECT * FROM Argv
+
+  # Offline with one profile, no signature check and no category: no
+  # empty arguments, -a gets autorunsc's default (l).
+  - LET _ <= mock_clear()
+  - LET _ <= Mock(Exe=Velo, IsAdmin=TRUE, Calls=[Call(Rows=[])])
+  - SELECT Entry, OfflineUserProfile.Basename AS OfflineUserProfile FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img/Windows", OfflineUserProfileGlob=Root + "/img/Users/alice/NTUSER.DAT", `Verify digital signatures`=FALSE, All=FALSE)
+  - SELECT * FROM Argv
+
+  # Offline refusals: remapped client, not elevated, wrong root, no profiles.
+  - LET _ <= mock_clear()
+  - LET _ <= Mock(Exe="", IsAdmin=TRUE, Calls=[Call(Rows=[])])
+  - SELECT * FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img/Windows")
+  - LET _ <= mock_clear()
+  - LET _ <= Mock(Exe=Velo, IsAdmin=FALSE, Calls=[Call(Rows=[])])
+  - SELECT * FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img/Windows")
+  - LET _ <= mock_clear()
+  - LET _ <= Mock(Exe=Velo, IsAdmin=TRUE, Calls=[Call(Rows=[])])
+  - SELECT * FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img")
+  - SELECT * FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img/Windows", OfflineUserProfileGlob=Root + "/img/Nobody/*/NTUSER.DAT")
+  - SELECT len(list=mock_replay(plugin="execve")) AS ExecveCalls FROM scope()
+  - SELECT * FROM Logs
+
+  # Hives left loaded by an earlier run: every profile is skipped.
+  # Mount a folder on the registry accessor to fake HKLM\autoruns.user.
+  - LET _ <= copy(accessor="data", filename="x", create_directories=TRUE, dest=Root + "/reg/autoruns.user/x")
+  - |
+    LET _ <= remap(config=serialize(format="yaml", item=dict(remappings=(dict(
+      type="mount",
+      `from`=dict(accessor="file", prefix=Root + "/reg"),
+      `on`=dict(accessor="registry", prefix="HKEY_LOCAL_MACHINE", path_type="registry")), ))))
+  - LET _ <= mock_clear()
+  - LET _ <= Mock(Exe=Velo, IsAdmin=TRUE, Calls=[Call(Rows=[])])
+  - SELECT * FROM Artifact.Windows.Sysinternals.Autoruns(OfflineSystemRoot=Root + "/img/Windows")
+  - SELECT len(list=mock_replay(plugin="execve")) AS ExecveCalls FROM scope()
+  - SELECT * FROM Logs

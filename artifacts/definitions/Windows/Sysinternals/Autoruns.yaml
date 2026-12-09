@@ -3,6 +3,33 @@ description: |
   Installs and runs Sysinternals `autorunsc` to enumerate autostart
   persistence mechanisms.
 
+  ### Dead disk images
+
+  `autorunsc` is an external program, so it can't read an image
+  through a dead disk client's remapped accessors. On a remapped
+  client this artifact logs an error and runs nothing: a live scan
+  there would report the analysis host, not the image.
+
+  Instead, mount the image on a Windows host and set
+  `OfflineSystemRoot` to its Windows directory, e.g. `F:\Windows`.
+  `autorunsc -z` then runs once per profile matched by
+  `OfflineUserProfileGlob`. `System-wide` rows are kept once and the
+  `OfflineUserProfile` column shows which profile each row came
+  from. Collect on the analysis host, then import the zip into the
+  dead disk client with `Server.Utils.ImportCollection`:
+
+  ```
+  velociraptor.exe artifacts collect Windows.Sysinternals.Autoruns --args OfflineSystemRoot=F:\Windows --output autoruns.zip
+  ```
+
+  Offline mode needs an elevated process. `autorunsc` loads the
+  image's hives into the analysis host's registry as
+  `HKLM\autoruns.*`, which can write to the hive files, so never
+  point it at original evidence: use a write-temporary mount or a
+  copy. If an earlier run left those hives loaded, the remaining
+  profiles are skipped; unload them with `reg unload`. Signature
+  verification is less reliable offline than on a live host.
+
 tools:
   - name: Autorun_386
     url: https://live.sysinternals.com/tools/autorunsc.exe
@@ -58,6 +85,15 @@ parameters:
   - name: Verify digital signatures
     type: bool
     default: Y
+  - name: OfflineSystemRoot
+    description: |
+      Windows directory of a mounted offline image (e.g. `F:\Windows`).
+      When set, `autorunsc -z` scans the image instead of this host.
+  - name: OfflineUserProfileGlob
+    description: |
+      Glob for the `NTUSER.DAT` files of the offline profiles to scan,
+      one `autorunsc` run each. Default: `Users\*\NTUSER.DAT` on the
+      drive or folder that holds `OfflineSystemRoot`.
   - name: ToolInfo
     type: hidden
     description: Override Tool information.
@@ -97,12 +133,52 @@ sources:
       LET options = SELECT Option FROM parse_csv(accessor="data", filename=Options)
         WHERE get(field=Name)
 
-      LET os_info <= SELECT Architecture FROM info()
+      LET os_info <= SELECT Architecture, Exe, IsAdmin FROM info()
+
+      -- A remapped (dead disk) client impersonates the image's host
+      -- and its info() reports an empty Exe.
+      LET Remapped <= NOT os_info[0].Exe
+
+      -- Offline profiles, one autorunsc run each, in a stable order.
+      -- nosymlink keeps glob out of links such as "Default User": on
+      -- a mounted image their targets resolve on the analysis host.
+      LET ProfileGlob <= if(condition=OfflineSystemRoot,
+        then=OfflineUserProfileGlob ||
+          (dirname(path=OfflineSystemRoot) + "Users/*/NTUSER.DAT"))
+
+      LET Profiles <= SELECT * FROM if(
+        condition=OfflineSystemRoot AND NOT Remapped,
+        then={
+          SELECT OSPath.Dirname AS ProfilePath,
+                 str(str=OSPath.Dirname) AS _SortKey
+          FROM glob(globs=ProfileGlob, nosymlink=TRUE)
+          WHERE NOT IsDir
+          ORDER BY _SortKey
+        })
+
+      LET SoftwareHive <= OfflineSystemRoot AND stat(filename=path_join(
+        components=[OfflineSystemRoot, "System32", "config", "SOFTWARE"])).OSPath
+
+      -- The first reason not to run, if any.
+      LET Problem <= if(condition=Remapped,
+          then="This is a remapped (dead disk) client: autorunsc can't read the remapped image and a live scan would report the analysis host. Mount the image on a Windows host, collect there with OfflineSystemRoot and import the results with Server.Utils.ImportCollection.") ||
+        if(condition=OfflineSystemRoot AND NOT os_info[0].IsAdmin,
+          then="autorunsc -z needs an elevated process to load the offline hives.") ||
+        if(condition=OfflineSystemRoot AND NOT SoftwareHive,
+          then=format(format="No System32\\config\\SOFTWARE under OfflineSystemRoot %v: set it to the Windows directory of the mounted image, e.g. F:\\Windows.",
+                      args=OfflineSystemRoot)) ||
+        if(condition=OfflineSystemRoot AND NOT Profiles,
+          then=format(format="No offline profiles matched %v: set OfflineUserProfileGlob to the NTUSER.DAT files to scan.",
+                      args=ProfileGlob))
+
+      LET _ <= Problem AND log(level="ERROR", message=Problem, dedup=-1)
 
       // Get the path to the binary.
-      LET bin <= SELECT * FROM Artifact.Generic.Utils.FetchBinary(
+      LET bin <= SELECT * FROM if(condition=NOT Problem, then={
+        SELECT * FROM Artifact.Generic.Utils.FetchBinary(
               ToolName= "Autorun_" + os_info[0].Architecture,
               ToolInfo=ToolInfo)
+      })
 
       // Call the binary and return all its output in a single row.
       LET output = SELECT * FROM execve(argv=[bin[0].OSPath,
@@ -114,13 +190,83 @@ sources:
             '*'   -- All user profiles.
       ], length=10000000)
 
+      -- Offline mode replaces the '*' user argument with
+      -- -z <systemroot> <userprofile>. Empty arguments are dropped;
+      -- with no category selected -a gets autorunsc's default (l).
+      LET OfflineArgv(ProfilePath) = filter(regex=".+", list=[
+            str(str=bin[0].OSPath),
+            '-nobanner', '-accepteula', '-t', '-a',
+            join(array=flags.Option, sep="") || 'l',
+            join(array=options.Option, sep=" "),
+            '-c', '-h', '-z',
+            str(str=path_join(components=[OfflineSystemRoot])),
+            str(str=ProfilePath)])
+
+      -- autorunsc loads the offline hives as HKLM\autoruns.software,
+      -- autoruns.system and autoruns.user. A run that finds them
+      -- still loaded can't load its own, so skip it.
+      LET LoadedHives = SELECT OSPath FROM glob(
+        globs="HKEY_LOCAL_MACHINE\\autoruns.*", accessor="registry")
+
+      LET OfflineRun(ProfilePath) = SELECT * FROM if(condition=LoadedHives,
+        then={
+          SELECT * FROM scope()
+          WHERE log(level="ERROR", dedup=-1,
+                    message="Skipped profile %v: autorunsc hives are still loaded (%v). Unload them with reg unload and collect again.",
+                    args=[ProfilePath, LoadedHives.OSPath])
+            AND FALSE
+        },
+        else={
+          SELECT * FROM foreach(
+            row={
+              SELECT * FROM execve(argv=OfflineArgv(ProfilePath=ProfilePath),
+                                   length=10000000)
+            },
+            query={
+              SELECT *, ProfilePath AS OfflineUserProfile
+              FROM parse_csv(filename=utf16(string=Stdout), accessor="data")
+            })
+        })
+
+      LET OfflineRows = SELECT * FROM chain(
+        a={
+          SELECT * FROM foreach(row=Profiles, query={
+            SELECT * FROM OfflineRun(ProfilePath=ProfilePath)
+          })
+        },
+        b={
+          SELECT * FROM LoadedHives
+          WHERE log(level="WARN", dedup=-1,
+                    message="autorunsc hives are still loaded (%v). Unload them with reg unload before the next run.",
+                    args=OSPath)
+            AND FALSE
+        })
+
+      -- Every offline run repeats the machine wide entries: keep the
+      -- first copy of each System-wide row.
+      LET Seen <= dict()
+      LET FirstSeen(Key) = if(condition=get(item=Seen, field=Key),
+        then=FALSE,
+        else=set(item=Seen, field=Key, value=TRUE) OR TRUE)
+
       // Parse the CSV output and return it as rows. We can filter this further.
       SELECT * FROM if(condition=bin,
       then={
-        SELECT * FROM foreach(
-          row=output,
-          query={
-             SELECT * FROM parse_csv(filename=utf16(string=Stdout),
-                                     accessor="data")
-          })
+        SELECT * FROM if(condition=OfflineSystemRoot,
+        then={
+          SELECT * FROM OfflineRows
+          WHERE get(field="Profile") != "System-wide"
+             OR FirstSeen(Key=serialize(item=[
+                  get(field="Entry Location"), get(field="Entry"),
+                  get(field="Enabled"), get(field="Category"),
+                  get(field="Image Path"), get(field="Launch String")]))
+        },
+        else={
+          SELECT * FROM foreach(
+            row=output,
+            query={
+               SELECT * FROM parse_csv(filename=utf16(string=Stdout),
+                                       accessor="data")
+            })
+        })
       })
