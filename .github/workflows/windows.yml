@@ -8,6 +8,10 @@ on:
         type: choice
         default: seed
         options: [seed, warm]
+      os:
+        type: choice
+        default: all
+        options: [all, win, linux]
 
 permissions:
   contents: read
@@ -18,6 +22,7 @@ env:
 
 jobs:
   windows:
+    if: inputs.os != 'linux'
     name: win ${{ matrix.variant }} ${{ matrix.scenario }}
     runs-on: windows-2022
     strategy:
@@ -32,6 +37,9 @@ jobs:
       GOMODCACHE: D:\go\mod
       GOTMPDIR: D:\go\tmp
     steps:
+      - name: Make the Go directories
+        shell: cmd
+        run: mkdir D:\go\tmp D:\go\cache D:\go\mod
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
         with:
@@ -54,7 +62,6 @@ jobs:
       - name: Configure test environment
         shell: cmd
         run: |
-          mkdir D:\go\tmp
           subst X: %CD%
           mklink c:\Users\link c:\Windows
           mkdir "C:\Program Files\Velociraptor"
@@ -143,6 +150,7 @@ jobs:
           key: r2-win-mod-${{ github.run_id }}
 
   linux:
+    if: inputs.os != 'win'
     name: linux ${{ matrix.variant }} ${{ matrix.scenario }}
     runs-on: ubuntu-latest
     strategy:
