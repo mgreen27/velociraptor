@@ -1,103 +1,132 @@
-# Scratch branch only: Repeats the YARA golden tests on several platforms.
 name: Windows Test
 on:
+  pull_request:
   workflow_dispatch:
 
 jobs:
-  windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
+  build:
+    name: Windows Test
+    runs-on: windows-2022
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      with:
+        fetch-depth: 50
 
-    - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+    - name: Set up Go 1.27
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
       with:
         go-version: "^1.27.2"
+
+        # Caching seems to really slow down the build due to the time
+        # taken to save the cache.
         cache: false
+      id: go
+
+    - name: Check Plugin Versions
+      shell: bash
+      if: always()
+      # Check the last 3 commits for API changes.
+      run: |
+        pip install pyyaml
+        python3 -X utf8 ./scripts/check_versions.py 3
 
     - name: Configure test environment
       shell: cmd
+      if: always()
       run: |
+        echo %PATH%
+        echo %GOPATH%
         subst X: %CD%
+        mklink c:\Users\link c:\Windows
+        mkdir "C:\Program Files\Velociraptor"
         mkdir c:\tmp
+        mkdir c:\adstest\test
+        echo "This is a test of a folder ADS! Its resident too!" > c:\adstest\test:test.txt
+        echo Hello > C:\hello.txt
+        echo HelloADS > C:\hello.txt:myads
+        fsutil file setshortname C:\hello.txt hi.txt
+        wevtutil.exe cl System
+        sc.exe create TestingDetection1 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 1"
+        echo "VSStest" > c:\Users\test.txt
+        echo "VSStest2" > c:\Users\test2.txt
+        regedit /S artifacts/testdata/windows/init.reg
 
     - name: Build
+      if: success()
       shell: bash
       run: |
         go run make.go -v BasicAssets
         go run make.go -v WindowsTest
 
-    - name: Shared tests
-      if: success()
-      shell: pwsh
-      run: X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\server\testcases\ -Filter yara -Count 5
-
-    - name: Process test one by one
-      if: success()
-      shell: pwsh
-      run: X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 40
-
-    - name: Process test under load
-      if: success()
-      shell: pwsh
-      run: X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 60 -Parallel 12
-
-    - name: Details
+    - name: Prepare second stage
       if: success()
       shell: cmd
-      run: |
-        output\velociraptor.exe -v golden X:\stress\diag\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
-        echo DETAILS START
-        type X:\stress\diag\live.out.yaml
-        echo DETAILS END
-        exit /b 0
+      # We have to wait a short time between the service creation
+      # event to be flushed to disk. Hopefully building the test
+      # binary takes long enough.
 
-    - name: Without the fix
+      # Creating a second service - in the end we have
+      # TestingDetection2 in current logs, TestingDetection1 in
+      # previously cleared logs (but in VSS).
+      run: |
+        vssadmin create shadow /for=c:
+        echo "VSStest2 with more data" > c:\Users\test2.txt
+        echo Clearing the event logs
+        wevtutil.exe cl System
+        wevtutil.exe cl security
+
+        echo Create second service.
+        sc.exe create TestingDetection2 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 2"
+
+    - name: Test
+      shell: bash
       if: success()
-      shell: pwsh
+      env:
+        # Disable CGO for building tests - it takes too long and it is
+        # not needed (mainly disables Yara building again).
+        CGO_ENABLED: "0"
+
       run: |
-        Copy-Item X:\stress\yara_before_5305.go.txt X:\vql\common\yara.go -Force
-        go run make.go -v WindowsTest
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 1
+        # Only run short tests on CI because the CI machines are slow
+        go test -short -v ./... --tags "velomain server_vql" -p 2
 
-  unix:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - name: Test Golden Generic
+      shell: cmd
+      if: success()
+      # We depend on the second service logs to be flushed to disk -
+      # hopefulling the unit tests take long enough for this to
+      # happen.
 
-    - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+      # Create a second VSS right before testing - in most cases the
+      # second VSS is identical to C: and VSS artifacts should
+      # **always** prefer to emit C: based locations over VSS paths.
+      run: |
+        vssadmin create shadow /for=c:
+
+        echo Running OS generic tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Test Golden Windows
+      shell: cmd
+      if: success()
+      run: |
+        echo Running windows specific tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Upload Build Artifacts
+      if: always()
+      shell: bash
+      run: |
+        mkdir -p artifact_output/windows/
+        cp artifacts/testdata/windows/*.out* artifact_output/windows/
+
+        mkdir -p artifact_output/server/
+        cp artifacts/testdata/server/testcases/*.out* artifact_output/server/
+
+    - name: StoreBinaries
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
       with:
-        go-version: "^1.27.2"
-        cache: false
-
-    - name: Build
-      run: |
-        mkdir -p gui/velociraptor/build output
-        echo '<html></html>' > gui/velociraptor/build/index.html
-        go run make.go -v BasicAssets
-        CGO_ENABLED=1 go build -o output/velociraptor -tags "velomain server_vql extras disable_grpc_modules goexperiment.nojsonv2 release yara disable_gui" -ldflags="-w -s" ./bin/
-
-    - name: Shared yara() tests
-      run: |
-        id; uname -a
-        for i in 1 2 3; do
-          ./output/velociraptor -v --config artifacts/testdata/windows/test.config.yaml golden stress/yara_only/ --env srcDir=$(pwd) --testonly > out.txt 2>&1
-          echo "run $i code=$? opened=$(grep -a -c 'Opening' out.txt) mismatch=$(grep -a -c 'did not match' out.txt)"
-          grep -a "did not match\|error:" out.txt || true
-        done
-
-    - name: All shared YARA tests
-      if: runner.os == 'Linux'
-      run: |
-        for i in 1 2 3 4 5; do
-          ./output/velociraptor -v --config artifacts/testdata/windows/test.config.yaml golden artifacts/testdata/server/testcases/ --env srcDir=$(pwd) --filter=yara --testonly > out.txt 2>&1
-          echo "run $i code=$? opened=$(grep -a -c 'Opening' out.txt) mismatch=$(grep -a -c 'did not match' out.txt)"
-          grep -a "did not match\|error:" out.txt || true
-        done
+        name: artifact
+        path: artifact_output
