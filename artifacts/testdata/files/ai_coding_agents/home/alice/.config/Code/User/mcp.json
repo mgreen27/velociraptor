@@ -8,4 +8,8 @@
     },
     /* "disabled": { "command": "sample-disabled-mcp" }, */
   },
+  // VS Code ignores this key.
+  "mcpServers": {
+    "ignored-key": { "command": "node" },
+  },
 }
