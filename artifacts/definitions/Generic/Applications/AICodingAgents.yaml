@@ -134,6 +134,7 @@ parameters:
       Claude Desktop,"{AppData/{Roaming,Local,Local/Packages/Claude_*/LocalCache/{Roaming,Local}},Library/Application Support,.config}/Claude{,-3p}/{Claude Extensions/*,local-agent-mode-sessions/*/*/{rpm/*,cowork_plugins/{installed_plugins.json,cache/*/*/*}}}"
       Claude Desktop,"/{C:/Program Files/Claude,etc/claude-desktop,Library/Application Support/Claude}/org-plugins/*"
       OpenAI Codex,.codex/plugins/cache/*/*/*
+      OpenAI Codex,"{AppData/Roaming,AppData/Local/Packages/OpenAI.Codex_*/LocalCache/Roaming,Library/Application Support,.config}/Codex/executor-plugins/*"
       VS Code,".vscode*/agent-plugins/{installed.json,*/*}"
       VS Code,"{AppData/Roaming,Library/Application Support,.config}/Code*/agent-host/*/*/*"
       GitHub Copilot,.copilot/installed-plugins/*/*
