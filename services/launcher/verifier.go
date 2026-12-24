@@ -127,9 +127,6 @@ func (self *AnalysisState) AnalyseArtifactRequiredPermissions(
 	// these permissions.
 	implied_permissions := []string{
 		"FILESYSTEM_READ", "MACHINE_STATE",
-
-		// Used by http_client on the client side.
-		"COLLECT_SERVER",
 	}
 
 	// They also receive permissions required by the artifact because
@@ -157,10 +154,9 @@ func (self *AnalysisState) AnalyseArtifactRequiredPermissions(
 }
 
 // Finalize the state.
-func (self *AnalysisState) Done() error {
+func (self *AnalysisState) Done() {
 	self.Permissions = utils.Sort(utils.DeduplicateStringSlice(
 		self.Permissions))
-	return nil
 }
 
 func NewAnalysisState(artifact string) *AnalysisState {

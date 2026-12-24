@@ -56,6 +56,12 @@ func (self _PEDumpFunction) Call(
 		lru_size = 100
 	}
 
+	err = vql_subsystem.CheckAccess(scope, acls.MACHINE_STATE)
+	if err != nil {
+		scope.Log("pe_dump: %s", err)
+		return &vfilter.Null{}
+	}
+
 	accessor, err := accessors.GetAccessor("process", scope)
 	if err != nil {
 		scope.Log("pe_dump: %s", err)
@@ -95,7 +101,8 @@ func (self _PEDumpFunction) Call(
 	var memory_buffer *utils.MemoryBuffer
 
 	if arg.InMemory == 0 {
-		tmpfile, err = utils_tempfile.TempFile("tmp*exe")
+		principal := vql_subsystem.GetPrincipal(scope)
+		tmpfile, err = utils_tempfile.TempFileForPrincipal("tmp*exe", principal)
 		if err != nil {
 			scope.Log("pe_dump: %v", err)
 			return false
@@ -131,7 +138,7 @@ func (self _PEDumpFunction) Call(
 	}
 
 	_, err = utils.CopyN(ctx, writer, fd, 0x2000)
-	if err != nil {
+	if err != nil && err != io.EOF {
 		scope.Log("pe_dump: %v", err)
 	}
 
@@ -158,7 +165,7 @@ func (self _PEDumpFunction) Call(
 
 		// TODO: Restrict the size to be reasonable.
 		_, err = utils.CopyN(ctx, writer, fd, section.Size)
-		if err != nil {
+		if err != nil && err != io.EOF {
 			scope.Log("pe_dump: %v", err)
 		}
 	}

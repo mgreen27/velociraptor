@@ -110,7 +110,7 @@ func (self *ToolchainDesc) extractZip(
 			return err
 		}
 		out_fd, err := os.OpenFile(output_path,
-			os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0700)
+			utils.TRUCATE_FILE_FLAGS, utils.EXECUTABLE_PERMISSION)
 		if err != nil {
 			return err
 		}
@@ -143,6 +143,9 @@ func (self *ToolchainDesc) extractXZ(
 	buffer := make([]byte, 10*1024*1024)
 
 	tr := tar.NewReader(gzr)
+
+	cleanDest := filepath.Clean(self.basedir) + string(os.PathSeparator)
+
 	for {
 		if utils.IsCtxDone(ctx) {
 			return utils.CancelledError
@@ -161,7 +164,10 @@ func (self *ToolchainDesc) extractXZ(
 			continue
 		}
 
-		target := filepath.Join(self.basedir, header.Name)
+		target := filepath.Join(cleanDest, header.Name)
+		if !strings.HasPrefix(target, cleanDest) {
+			return fmt.Errorf("illegal file path in archive: %s", target)
+		}
 
 		// check the file type
 		switch header.Typeflag {
@@ -192,7 +198,8 @@ func (self *ToolchainDesc) extractXZ(
 				fmt.Printf("Creating %v (%v bytes)\n", target, header.Size)
 			}
 
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
+			f, err := os.OpenFile(target,
+				os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode&0777))
 			if err != nil {
 				return err
 			}
@@ -204,7 +211,7 @@ func (self *ToolchainDesc) extractXZ(
 
 			f.Close()
 
-			err = os.Chmod(target, os.FileMode(header.Mode))
+			err = os.Chmod(target, os.FileMode(header.Mode&0777))
 			if err != nil {
 				return err
 			}
@@ -230,7 +237,7 @@ func fetchFile(
 	ctx context.Context, url, output string) error {
 	// Download the package locally
 	out_fd, err := os.OpenFile(output,
-		os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0700)
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 	if err != nil {
 		return err
 	}

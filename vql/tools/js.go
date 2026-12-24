@@ -75,21 +75,22 @@ func (self *JSCompile) Call(ctx context.Context,
 	defer logIfPanic(scope)
 
 	vm := getVM(ctx, scope, arg.Key)
-	_, err = vm.Run(arg.JS)
+	ret, err := vm.Run(arg.JS)
 	if err != nil {
 		scope.Log("js: %s", err.Error())
 		return vfilter.Null{}
 	}
 
-	return vfilter.Null{}
+	return ret
 }
 
 func (self JSCompile) Info(scope vfilter.Scope,
 	type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "js",
-		Doc:     "Compile and run javascript code.",
-		ArgType: type_map.AddType(scope, &JSCompileArgs{}),
+		Name:     "js",
+		Doc:      "Compile and run javascript code.",
+		ArgType:  type_map.AddType(scope, &JSCompileArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 
@@ -148,9 +149,10 @@ func (self *JSCall) Call(ctx context.Context,
 func (self JSCall) Info(scope vfilter.Scope,
 	type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "js_call",
-		Doc:     "Compile and run javascript code.",
-		ArgType: type_map.AddType(scope, &JSCallArgs{}),
+		Name:     "js_call",
+		Doc:      "Compile and run javascript code.",
+		ArgType:  type_map.AddType(scope, &JSCallArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 
@@ -183,12 +185,19 @@ func (self *JSSet) Call(ctx context.Context,
 
 	// If this isn't a slice, feed the data as is.
 	if reflected.Type().Kind() != reflect.Slice {
-		err = vm.Set(arg.Var, reflected.Interface())
+		value := reflected.Interface()
+		if !isTypeAllowedInVM(value, 0) {
+			value = vfilter.Null{}
+		}
+		err = vm.Set(arg.Var, value)
 	} else {
 		// If it is a slice convert to array of interfaces and push
 		var var_val []interface{}
 		for i := 0; i < reflected.Len(); i++ {
 			value := reflected.Index(i).Interface()
+			if !isTypeAllowedInVM(value, 0) {
+				value = vfilter.Null{}
+			}
 			var_val = append(var_val, value)
 		}
 		err = vm.Set(arg.Var, var_val)
@@ -203,12 +212,41 @@ func (self *JSSet) Call(ctx context.Context,
 	return vfilter.Null{}
 }
 
+// Determine if the type of the object is allowed to be injected into
+// the VM
+func isTypeAllowedInVM(in interface{}, depth int) bool {
+	if depth > 10 {
+		return false
+	}
+
+	switch t := in.(type) {
+	case vfilter.Null, *vfilter.Null,
+		int64, int32, int16, int8,
+		uint64, uint32, uint16, uint8,
+		bool, float32, float64, string:
+		return true
+
+	case *ordereddict.Dict:
+		// Only allow the dict if all the values are allowed too.
+		for _, item := range t.Items() {
+			if !isTypeAllowedInVM(item.Value, depth+1) {
+				return false
+			}
+		}
+		return true
+
+	default:
+		return false
+	}
+}
+
 func (self JSSet) Info(scope vfilter.Scope,
 	type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "js_set",
-		Doc:     "Set a variables value in the JS VM.",
-		ArgType: type_map.AddType(scope, &JSSetArgs{}),
+		Name:     "js_set",
+		Doc:      "Set a variables value in the JS VM.",
+		ArgType:  type_map.AddType(scope, &JSSetArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 
@@ -253,9 +291,10 @@ func (self *JSGet) Call(ctx context.Context,
 func (self JSGet) Info(scope vfilter.Scope,
 	type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "js_get",
-		Doc:     "Get a variable's value from the JS VM.",
-		ArgType: type_map.AddType(scope, &JSGetArgs{}),
+		Name:     "js_get",
+		Doc:      "Get a variable's value from the JS VM.",
+		ArgType:  type_map.AddType(scope, &JSGetArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 

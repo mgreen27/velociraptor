@@ -15,7 +15,9 @@ import (
 	"www.velocidex.com/golang/velociraptor/acls"
 	"www.velocidex.com/golang/velociraptor/artifacts"
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
+	"www.velocidex.com/golang/velociraptor/constants"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -60,7 +62,7 @@ func (self ScannerPlugin) Call(
 
 		for _, filename := range arg.Filenames {
 			func() {
-				fd, err := maybeOpenGzip(scope, arg.Accessor, filename)
+				fd, err := self.maybeOpenGzip(scope, arg.Accessor, filename)
 				if err != nil {
 					scope.Log("parse_lines: %v", err)
 					return
@@ -71,7 +73,10 @@ func (self ScannerPlugin) Call(
 
 				// Allow the user to increase buffer size (default 64kb)
 				if arg.BufferSize > 0 {
-					scanner.Buffer(make([]byte, arg.BufferSize), arg.BufferSize)
+					buf, err := allocs.MakeByteSlice(arg.BufferSize, constants.MAX_MEMORY_MEDIUM)
+					if err == nil {
+						scanner.Buffer(buf, len(buf))
+					}
 				}
 
 				firstLine := true
@@ -290,6 +295,13 @@ func (self WatchSyslogPlugin) Call(
 			return
 		}
 
+		// Make sure we can actually read the files.
+		err = vql_subsystem.CheckAccess(scope, acls.FILESYSTEM_READ)
+		if err != nil {
+			scope.Log("watch_syslog: %v", err)
+			return
+		}
+
 		config_obj := &config_proto.Config{Client: client_config_obj}
 		manager := newFileManager(ctx, scope, config_obj,
 			arg.Accessor, arg.Query)
@@ -334,7 +346,7 @@ func (self WatchSyslogPlugin) Info(scope vfilter.Scope, type_map *vfilter.TypeMa
 	}
 }
 
-func maybeOpenGzip(scope vfilter.Scope,
+func (self ScannerPlugin) maybeOpenGzip(scope vfilter.Scope,
 	accessor_name string,
 	filename *accessors.OSPath) (io.ReadCloser, error) {
 	accessor, err := accessors.GetAccessor(accessor_name, scope)

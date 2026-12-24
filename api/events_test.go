@@ -29,6 +29,9 @@ import (
 	"www.velocidex.com/golang/velociraptor/utils"
 	"www.velocidex.com/golang/velociraptor/vtesting"
 	"www.velocidex.com/golang/velociraptor/vtesting/assert"
+
+	// For info plugin
+	_ "www.velocidex.com/golang/velociraptor/vql/tools"
 )
 
 var (
@@ -138,7 +141,7 @@ func (self *GeneralAPITest) TestQuery() {
 	resp, err = self.getQueryResults(message)
 	assert.NoError(self.T(), err)
 	assert.True(self.T(), self.containsLog(
-		resp, "PermissionDenied: Permission denied: [MACHINE_STATE]"),
+		resp, "PermissionDenied: [MACHINE_STATE]"),
 		json.MustMarshalString(resp))
 
 	// Now give the user also the MACHINE_STATE permission.

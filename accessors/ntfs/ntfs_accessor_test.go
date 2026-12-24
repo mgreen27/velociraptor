@@ -2,17 +2,16 @@ package ntfs
 
 import (
 	"context"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"testing"
 
-	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/accessors"
 	"www.velocidex.com/golang/velociraptor/config"
 	"www.velocidex.com/golang/velociraptor/glob"
 	"www.velocidex.com/golang/velociraptor/json"
+	"www.velocidex.com/golang/velociraptor/utils"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 	"www.velocidex.com/golang/velociraptor/vtesting/assert"
@@ -23,9 +22,10 @@ import (
 
 func TestNTFSFilesystemAccessor(t *testing.T) {
 	config_obj := config.GetDefaultConfig()
-	scope := vql_subsystem.MakeScope().AppendVars(ordereddict.NewDict().
-		Set(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{}))
-	scope.SetLogger(log.New(os.Stderr, " ", 0))
+
+	scope := vql_subsystem.MakeScope()
+	scope.SetContext(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{})
+	scope.SetLogger(utils.NewWriteLogger(os.Stderr))
 
 	abs_path, _ := filepath.Abs("../../artifacts/testdata/files/test.ntfs.dd")
 	root_path := accessors.MustNewWindowsOSPath("")
@@ -80,9 +80,9 @@ func TestNTFSFilesystemAccessorRemapping(t *testing.T) {
 	mount_fs := accessors.NewMountFileSystemAccessor(
 		accessors.MustNewWindowsOSPath(""), root_fs_accessor)
 
-	scope := vql_subsystem.MakeScope().AppendVars(ordereddict.NewDict().
-		Set(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{}))
-	scope.SetLogger(log.New(os.Stderr, " ", 0))
+	scope := vql_subsystem.MakeScope()
+	scope.SetContext(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{})
+	scope.SetLogger(utils.NewWriteLogger(os.Stderr))
 
 	abs_path, _ := filepath.Abs("../../artifacts/testdata/files/test.ntfs.dd")
 	c_fs_accessor := NewNTFSFileSystemAccessor(

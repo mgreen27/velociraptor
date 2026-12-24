@@ -23,13 +23,15 @@ import (
 )
 
 const (
-	VERSION = "0.77.3"
+	VERSION = "0.77.6"
 
 	// This is the version of dependent client binaries that will be
 	// included in the offline collector or MSI. Usually this will be
 	// lockstep with the server version except for server side
 	// patches.
 	CLIENT_VERSION = VERSION
+
+	PROGRAM_NAME = "Velociraptor"
 
 	ENROLLMENT_WELL_KNOWN_FLOW   = "E:Enrol"
 	MONITORING_WELL_KNOWN_FLOW   = FLOW_PREFIX + "Monitoring"
@@ -206,6 +208,7 @@ const (
 	ELASTIC_CREDS       = "Elastic Creds"
 	ADX_CREDS           = "ADX Creds"
 	AZURE_MONITOR_CREDS = "Azure Monitor Creds"
+	KAFKA_CREDS         = "Kafka Creds"
 	SMTP_CREDS          = "SMTP Creds"
 	EXECVE_SECRET       = "Execve Secrets"
 
@@ -215,6 +218,9 @@ const (
 	TIMELINE_DEFAULT_MESSAGE = "Message"
 
 	VELOCIRAPTOR_SERVER_CLIENT_ID = "server"
+
+	// Specifies a regular expression to suppress logging.
+	LOG_SUPPRESSION = "LOG_SUPPRESSION"
 )
 
 type key int

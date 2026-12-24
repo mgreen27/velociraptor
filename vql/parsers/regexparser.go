@@ -25,7 +25,9 @@ import (
 	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/accessors"
 	"www.velocidex.com/golang/velociraptor/acls"
+	"www.velocidex.com/golang/velociraptor/constants"
 	utils "www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -43,7 +45,7 @@ type _ParseFileWithRegexArgs struct {
 
 type _ParseFileWithRegex struct{}
 
-func _ParseFile(
+func (self _ParseFileWithRegex) _ParseFile(
 	ctx context.Context,
 	filename *accessors.OSPath,
 	scope vfilter.Scope,
@@ -52,13 +54,13 @@ func _ParseFile(
 
 	accessor, err := accessors.GetAccessor(arg.Accessor, scope)
 	if err != nil {
-		scope.Log("error: %v", err)
+		scope.Log("parse_records_with_regex: %v", err)
 		return
 	}
 
 	file, err := accessor.OpenWithOSPath(filename)
 	if err != nil {
-		scope.Log("Unable to open file %s", filename)
+		scope.Log("parse_records_with_regex: Unable to open file %s: %v", filename, err)
 		return
 	}
 	defer file.Close()
@@ -68,7 +70,11 @@ func _ParseFile(
 	}
 
 	offset := 0
-	buffer := make([]byte, arg.BufferSize)
+	buffer, err := allocs.MakeByteSlice(arg.BufferSize, constants.MAX_MEMORY_MEDIUM)
+	if err != nil {
+		scope.Log("parse_records_with_regex: %v", err)
+		return
+	}
 
 next:
 	for {
@@ -150,7 +156,7 @@ func (self _ParseFileWithRegex) Call(
 	for _, regex := range arg.Regex {
 		r, err := regexp.Compile("(?i)" + regex)
 		if err != nil {
-			scope.Log("Unable to compile regex %s", regex)
+			scope.Log("parse_records_with_regex: Unable to compile regex %s: %v", regex, err)
 			close(output_chan)
 			return output_chan
 		}
@@ -171,7 +177,7 @@ func (self _ParseFileWithRegex) Call(
 		defer vql_subsystem.RegisterMonitor(ctx, "parse_records_with_regex", args)()
 
 		for _, filename := range arg.Filenames {
-			_ParseFile(ctx, filename, scope, arg, output_chan)
+			self._ParseFile(ctx, filename, scope, arg, output_chan)
 		}
 	}()
 
@@ -211,7 +217,8 @@ func (self *_ParseStringWithRegexFunction) Call(ctx context.Context,
 	for _, regex := range arg.Regex {
 		r, err := regexp.Compile("(?i)" + regex)
 		if err != nil {
-			scope.Log("Unable to compile regex %s", regex)
+			scope.Log("parse_string_with_regex: Unable to compile regex %s: %v",
+				regex, err)
 			return vfilter.Null{}
 		}
 
@@ -254,7 +261,8 @@ func (self _ParseStringWithRegexFunction) Info(scope vfilter.Scope, type_map *vf
 		Name: "parse_string_with_regex",
 		Doc: "Parse a string with a set of regex and extract fields. Returns " +
 			"a dict with fields populated from all regex capture variables.",
-		ArgType: type_map.AddType(scope, &_ParseStringWithRegexFunctionArgs{}),
+		ArgType:  type_map.AddType(scope, &_ParseStringWithRegexFunctionArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 
@@ -282,7 +290,7 @@ func (self _RegexReplace) Call(
 	}
 	re, err := regexp.Compile("(?i)" + arg.Re)
 	if err != nil {
-		scope.Log("Unable to compile regex %s", arg.Re)
+		scope.Log("regex_replace: Unable to compile regex %s: %v", arg.Re, err)
 		return vfilter.Null{}
 	}
 
@@ -298,8 +306,8 @@ func (self _RegexReplace) Call(
 		if lambda == nil {
 			lambda, err = vfilter.ParseLambda(arg.ReplaceLambda)
 			if err != nil {
-				scope.Log("regex_replace: Unable to compile lambda %s",
-					arg.ReplaceLambda)
+				scope.Log("regex_replace: Unable to compile lambda %s: %v",
+					arg.ReplaceLambda, err)
 				return vfilter.Null{}
 			}
 			vql_subsystem.CacheSet(scope, cache_key, lambda)
@@ -320,8 +328,9 @@ func (self _RegexReplace) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *
 		Name: "regex_replace",
 		Doc: "Search and replace a string with a regexp. " +
 			"Note you can use $1 to replace the capture string.",
-		ArgType: type_map.AddType(scope, &_RegexReplaceArg{}),
-		Version: 2,
+		ArgType:  type_map.AddType(scope, &_RegexReplaceArg{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
+		Version:  2,
 	}
 }
 
@@ -397,7 +406,8 @@ func (self _RegexMap) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfil
 		Name: "regex_transform",
 		Doc: "Search and replace a string with multiple regex. " +
 			"Note you can use $1 to replace the capture string.",
-		ArgType: type_map.AddType(scope, &_RegexMapArg{}),
+		ArgType:  type_map.AddType(scope, &_RegexMapArg{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 

@@ -23,7 +23,7 @@ import (
 
 	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/acls"
-	"www.velocidex.com/golang/velociraptor/vql"
+	"www.velocidex.com/golang/velociraptor/constants"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	vfilter "www.velocidex.com/golang/vfilter"
 )
@@ -318,6 +318,9 @@ func buildSocketPIDMap() map[socketKey]int32 {
 
 	// Over-allocate by 20% to handle processes spawning between calls.
 	npids := nbytesNeeded/int(unsafe.Sizeof(C.int(0)))*120/100 + 1
+	if npids < 0 || npids > constants.MAX_MEMORY_MEDIUM {
+		return m
+	}
 	pids := make([]C.int, npids)
 	nbytes := C.proc_listpids(C.PROC_ALL_PIDS, 0,
 		unsafe.Pointer(&pids[0]), C.int(npids*int(unsafe.Sizeof(pids[0]))))
@@ -339,6 +342,9 @@ func buildSocketPIDMap() map[socketKey]int32 {
 		}
 
 		nfds := int(fdBufSize)/int(C.PROC_PIDLISTFD_SIZE)*120/100 + 1
+		if nfds < 0 || nfds > constants.MAX_MEMORY_MEDIUM {
+			return m
+		}
 		fds := make([]C.struct_proc_fdinfo, nfds)
 		fdBufSize = C.int(nfds) * C.int(C.PROC_PIDLISTFD_SIZE)
 		fdBufSize = C.proc_pidinfo(pid, C.PROC_PIDLISTFDS, 0,
@@ -460,14 +466,29 @@ func runNetstat(ctx context.Context, scope vfilter.Scope, args *ordereddict.Dict
 	return result
 }
 
-var _Netstat = vfilter.GenericListPlugin{
-	PluginName: "netstat",
-	Doc:        "Collect network information.",
-	Function:   runNetstat,
-	ArgType:    &NetstatArgs{},
-	Metadata:   vql.VQLMetadata().Permissions(acls.MACHINE_STATE).Build(),
-}
+func (self _NetstatPlugin) Call(ctx context.Context,
+	scope vfilter.Scope,
+	args *ordereddict.Dict) <-chan vfilter.Row {
+	output_chan := make(chan vfilter.Row)
 
-func init() {
-	vql_subsystem.RegisterPlugin(&_Netstat)
+	go func() {
+		defer close(output_chan)
+		defer vql_subsystem.RegisterMonitor(ctx, "netstat", args)()
+
+		err := vql_subsystem.CheckAccess(scope, acls.MACHINE_STATE)
+		if err != nil {
+			scope.Log("ERROR:netstat: %v", err)
+			return
+		}
+
+		for _, row := range runNetstat(ctx, scope, args) {
+			select {
+			case <-ctx.Done():
+				return
+			case output_chan <- row:
+			}
+		}
+	}()
+
+	return output_chan
 }

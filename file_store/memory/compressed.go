@@ -8,6 +8,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/constants"
 	"www.velocidex.com/golang/velociraptor/file_store/api"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 )
 
 type CompressedMemoryReader struct {
@@ -22,8 +23,12 @@ func (self *CompressedMemoryReader) readPartial(buf []byte) (int, error) {
 		return 0, io.EOF
 	}
 
-	compressed := make([]byte, chunk.CompressedLength)
-	_, err = self.reader.Seek(chunk.ChunkOffset, os.SEEK_SET)
+	compressed, err := allocs.MakeByteSlice(
+		int(chunk.CompressedLength), constants.MAX_MEMORY_LARGE)
+	if err != nil {
+		return 0, err
+	}
+	_, err = self.reader.Seek(chunk.ChunkOffset, io.SeekStart)
 	if err != nil {
 		return 0, err
 	}
@@ -66,7 +71,7 @@ func (self *CompressedMemoryReader) Read(buf []byte) (n int, err error) {
 
 	offset := 0
 	for {
-		if offset >= len(buf) {
+		if offset >= len(buf) || offset < 0 {
 			break
 		}
 
@@ -79,7 +84,7 @@ func (self *CompressedMemoryReader) Read(buf []byte) (n int, err error) {
 		self.offset += int64(n)
 	}
 
-	if offset == 0 {
+	if offset <= 0 {
 		return 0, io.EOF
 	}
 

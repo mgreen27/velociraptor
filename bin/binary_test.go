@@ -14,14 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Velocidex/yaml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"www.velocidex.com/golang/velociraptor/config"
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
 	"www.velocidex.com/golang/velociraptor/constants"
 	"www.velocidex.com/golang/velociraptor/json"
+	"www.velocidex.com/golang/velociraptor/utils"
 	"www.velocidex.com/golang/velociraptor/utils/tempfile"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 )
 
 var (
@@ -55,6 +56,15 @@ func SetupTest(t *testing.T) (string, string) {
 			"velociraptor*"+constants.VERSION+"-"+runtime.GOOS+
 				"-"+runtime.GOARCH+extension))
 	assert.NoError(t, err)
+
+	if len(binaries) == 0 {
+		binaries, err = filepath.Glob(
+			filepath.Join(cwd, "output",
+				"velociraptor*"+constants.VERSION+"-"+runtime.GOOS+
+					"-"+runtime.GOARCH+extension))
+		assert.NoError(t, err)
+	}
+	assert.True(t, len(binaries) > 0)
 
 	if len(binaries) == 0 {
 		binaries, _ = filepath.Glob(
@@ -254,7 +264,7 @@ func TestBuildDeb(t *testing.T) {
 
 	// A temp file for the generated config.
 	config_file, err := os.OpenFile(filepath.Join(tempdir, "config"),
-		os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 
 	assert.NoError(t, err)
 	defer os.Remove(config_file.Name())
@@ -457,20 +467,26 @@ func TestShowConfigWithMergePatch(t *testing.T) {
 
 	// A temp file for the generated config.
 	config_file, err := tempfile.TempFile("config")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	defer os.Remove(config_file.Name())
+
+	datastore_dir, err := tempfile.TempDir("datastore")
+	require.NoError(t, err)
+	defer os.RemoveAll(datastore_dir)
 
 	// Write the config to the tmp file
 	config_obj := config.GetDefaultConfig()
 	config_obj.GUI = nil
 	config_obj.Frontend = nil
+	config_obj.Datastore.Location = datastore_dir
+	config_obj.Datastore.FilestoreDirectory = datastore_dir
 	config_obj.Client.CaCertificate = "A"
 	config_obj.Client.Nonce = "A"
 	config_obj.Client.ServerUrls = []string{"https://FirstServer/"}
 
 	serialized, err := json.Marshal(config_obj)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	config_file.Write(serialized)
 	config_file.Close()
@@ -485,16 +501,17 @@ func TestShowConfigWithMergePatch(t *testing.T) {
 		"--patch",
 		`[{"op": "add", "path": "/Client/server_urls/0", "value": "https://SomeServer/"}]`,
 	)
-	out, err := cmd.Output()
-	if err != nil {
-		fmt.Println(string(err.(*exec.ExitError).Stderr))
-	}
-	require.NoError(t, err, string(out))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	require.NoError(t, err, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	require.Contains(t, stderr.String(), "[INFO]")
 
 	// Try to load it now.
 	new_config := &config_proto.Config{}
-	err = yaml.Unmarshal(out, new_config)
-	assert.NoError(t, err)
+	err = yaml.Unmarshal(stdout.Bytes(), new_config)
+	require.NoError(t, err, stdout.String())
 
 	// Nonce should be replace by json merge
 	require.Equal(t, new_config.Client.Nonce, "Foo")

@@ -75,6 +75,8 @@ func AddProxyMux(config_obj *config_proto.Config, mux *api_utils.ServeMux) error
 			handler = api_utils.StripPrefix(reverse_proxy_config.Route,
 				api_utils.HandlerFunc(nil,
 					func(w http.ResponseWriter, r *http.Request) {
+						defer utils.CheckForPanic("NewSingleHostReverseProxy")
+
 						r.URL.Host = target.Host
 						r.URL.Scheme = target.Scheme
 						r.Header.Set("X-Forwarded-Host", r.Header.Get("Host"))
@@ -149,7 +151,7 @@ func PrepareGUIMux(
 	}
 
 	base_path := api_utils.GetBasePath(config_obj)
-	var grpc_client_factory grpc_client.APIClientFactory = grpc_client.NewDirectConnectionClient()
+	grpc_client_factory := grpc_client.Factory
 
 	mux.Handle(api_utils.GetBasePath(config_obj, "/api/"),
 		ipFilter(config_obj,
@@ -335,7 +337,7 @@ func GetAPIHandler(
 	}
 
 	gw_name := crypto_utils.GetSubjectName(gw_cert)
-	if gw_name != utils.GetGatewayName(config_obj) {
+	if !utils.IsGatewayUser(config_obj, gw_name) {
 		return nil, fmt.Errorf(
 			"GUI gRPC proxy Certificate is not correct: %v", gw_name)
 	}
@@ -403,5 +405,5 @@ func grpcErrorHandler(ctx context.Context,
 
 	// Write your own JSON response
 	w.WriteHeader(httpStatus)
-	w.Write([]byte(message))
+	_, _ = w.Write([]byte(message))
 }

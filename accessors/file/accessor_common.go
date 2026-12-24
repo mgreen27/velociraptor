@@ -193,6 +193,7 @@ func (self OSFileSystemAccessor) Describe() *accessors.AccessorDescriptor {
 		Name:        "file",
 		Description: `Access files using the operating system's API. Does not allow access to raw devices.`,
 		Permissions: []acls.ACL_PERMISSION{acls.FILESYSTEM_READ},
+		CallSite:    accessors.NewCallSite(),
 	}
 }
 
@@ -317,6 +318,11 @@ func (self OSFileSystemAccessor) ReadDir(dir string) ([]accessors.FileInfo, erro
 
 func (self *OSFileSystemAccessor) GetUnderlyingAPIFilename(
 	full_path *accessors.OSPath) (string, error) {
+	err := CheckPrefix(full_path)
+	if err != nil {
+		return "", err
+	}
+
 	return full_path.PathSpec().Path, nil
 }
 

@@ -20,10 +20,11 @@ type RoleACLManager struct {
 func (self *RoleACLManager) CheckAccess(
 	permissions ...acls.ACL_PERMISSION) (bool, error) {
 
+	// Reject if any of the permissions is missing.
 	for _, permission := range permissions {
 		ok, err := services.CheckAccessWithToken(self.Token, permission)
 		if !ok || err != nil {
-			return ok, err
+			return false, err
 		}
 	}
 
@@ -37,14 +38,14 @@ func (self *RoleACLManager) GetPrincipal() string {
 	return ""
 }
 
+func (self *RoleACLManager) GetOriginalPrincipal() string {
+	return self.GetPrincipal()
+}
+
 // We have the same roles in all orgs
 func (self *RoleACLManager) CheckAccessInOrg(
 	org_id string, permission ...acls.ACL_PERMISSION) (bool, error) {
 	return self.CheckAccess(permission...)
-}
-
-// NOOP because we always use the same token for all comparisons.
-func (self *RoleACLManager) SwitchDefaultOrg(config_obj *config_proto.Config) {
 }
 
 func (self *RoleACLManager) CheckAccessWithArgs(

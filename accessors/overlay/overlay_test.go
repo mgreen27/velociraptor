@@ -1,7 +1,6 @@
 package overlay
 
 import (
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +44,7 @@ func (self *OverlayAccessorTestSuite) makeFile(path string, content string) {
 	os.MkdirAll(filepath.Dir(file_path), 0700)
 
 	fd, err := os.OpenFile(file_path,
-		os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0777)
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 	assert.NoError(self.T(), err)
 	fd.Write([]byte(content))
 	fd.Close()
@@ -58,8 +57,6 @@ func (self *OverlayAccessorTestSuite) TestOverlay() {
 
 	scope := vql_subsystem.MakeScope().
 		AppendVars(ordereddict.NewDict().
-			Set(vql_subsystem.ACL_MANAGER_VAR,
-				acl_managers.NullACLManager{}).
 			Set(constants.OVERLAY_ACCESSOR_DELEGATES,
 				ordereddict.NewDict().
 					Set("accessor", "file").
@@ -67,8 +64,9 @@ func (self *OverlayAccessorTestSuite) TestOverlay() {
 						self.tmpdir + "/foo1",
 						self.tmpdir + "/foo2",
 					})))
+	scope.SetContext(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{})
 
-	scope.SetLogger(log.New(os.Stderr, " ", 0))
+	scope.SetLogger(utils.NewWriteLogger(os.Stderr))
 	accessor, err := accessors.GetAccessor("overlay", scope)
 	assert.NoError(self.T(), err)
 

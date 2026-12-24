@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 
@@ -75,7 +74,7 @@ func doCollectorDecrypt() error {
 	builder := services.ScopeBuilder{
 		Config:     sm.Config,
 		ACLManager: acl_managers.NewRoleACLManager(sm.Config, "administrator"),
-		Logger:     log.New(logger, "", 0),
+		Logger:     logger,
 		Env:        env,
 	}
 
@@ -93,11 +92,14 @@ func doCollectorDecrypt() error {
 	}
 
 	pathspec := accessors.MustNewZipFilePath("/")
-	pathspec.SetPathSpec(
+	err = pathspec.SetPathSpec(
 		&accessors.PathSpec{
 			DelegatePath:     *collector_decrypt_input,
 			DelegateAccessor: "file",
 		})
+	if err != nil {
+		return err
+	}
 
 	password, err := collector.ExtractPassword(scope, accessor, pathspec)
 	if err != nil {

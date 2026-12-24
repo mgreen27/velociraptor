@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/accessors"
@@ -191,6 +190,13 @@ func (self _WatchCSVPlugin) Call(
 			return
 		}
 
+		// Make sure we can actually read the files.
+		err = vql_subsystem.CheckAccess(scope, acls.FILESYSTEM_READ)
+		if err != nil {
+			scope.Log("watch_csv: %s", err.Error())
+			return
+		}
+
 		event_channel := make(chan vfilter.Row)
 
 		config_obj, ok := vql_subsystem.GetServerConfig(scope)
@@ -268,13 +274,6 @@ func (self WriteCSVPlugin) Call(
 				return
 			}
 
-			// Make sure we are allowed to write there.
-			err = file.CheckPrefix(arg.Filename)
-			if err != nil {
-				scope.Log("write_csv: %v", err)
-				return
-			}
-
 			underlying_file, err := accessors.GetUnderlyingAPIFilename(
 				arg.Accessor, scope, arg.Filename)
 			if err != nil {
@@ -282,8 +281,8 @@ func (self WriteCSVPlugin) Call(
 				return
 			}
 
-			file, err := os.OpenFile(underlying_file,
-				os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0700)
+			file, err := file.OpenFileForWriting(scope, underlying_file,
+				file.TRUCATE_FILE_FLAGS, file.DEFAULT_PERMISSION)
 			if err != nil {
 				scope.Log("write_csv: Unable to open file %s: %s",
 					arg.Filename, err.Error())

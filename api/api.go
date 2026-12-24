@@ -32,6 +32,7 @@ import (
 
 	"github.com/Velocidex/ordereddict"
 	errors "github.com/go-errors/errors"
+	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -637,7 +638,9 @@ func (self *ApiServer) GetTable(
 
 	result, err := tables.GetTable(ctx, org_config_obj, in, principal)
 	if err != nil {
-		return nil, Status(self.verbose, err)
+		return &api_proto.GetTableResponse{
+			Error: utils.MakeError(err),
+		}, nil
 	}
 
 	return result, nil
@@ -863,19 +866,31 @@ func (self *ApiServer) Query(
 		}
 	}
 
-	// Check that the principal is allowed to issue queries.
-	permissions := acls.ANY_QUERY
-	ok, err := services.CheckAccess(org_config_obj, principal, permissions)
-	if err != nil {
-		return status.Error(codes.PermissionDenied,
-			fmt.Sprintf("User %v is not allowed to run queries.",
-				principal))
-	}
+	// Check if the caller can impersonate another user
+	if in.Principal != "" && in.Principal != principal {
+		ok, err := services.CheckAccess(
+			org_config_obj, principal, acls.IMPERSONATION, acls.API_QUERY)
+		if !ok || err != nil {
+			return status.Error(codes.PermissionDenied,
+				fmt.Sprintf("User %v is not allowed to impersonate %v.",
+					principal, in.Principal))
+		}
 
-	if !ok {
-		return status.Error(codes.PermissionDenied, fmt.Sprintf(
-			"Permission denied: User %v requires permission %v to run queries",
-			principal, permissions))
+		// Allow the impersonation
+		principal = in.Principal
+		in.Principal = ""
+
+	} else {
+
+		// Check that the principal is allowed to issue queries.
+		permissions := acls.API_QUERY
+		ok, err := services.CheckAccess(org_config_obj, principal, permissions)
+		if err != nil || !ok {
+
+			return status.Error(codes.PermissionDenied,
+				fmt.Sprintf("Permission denied: User %v requires permission %v to run queries",
+					principal, permissions))
+		}
 	}
 
 	peer, ok := peer.FromContext(stream.Context())
@@ -1168,7 +1183,12 @@ func startAPIServer(
 	creds := credentials.NewTLS(tls_config)
 	opts := []grpc.ServerOption{grpc.Creds(creds)}
 	if len(config_obj.GUI.RedirectedOrgs) > 0 {
-		opts = append(opts, grpc.UnaryInterceptor(ProxyInterceptor))
+		opts = append(opts,
+			grpc.ChainUnaryInterceptor(
+				ProxyInterceptor,
+				recovery.UnaryServerInterceptor(
+					recovery.WithRecoveryHandler(panicHandler(config_obj))),
+			))
 	}
 
 	grpcServer := grpc.NewServer(opts...)
@@ -1178,7 +1198,7 @@ func startAPIServer(
 			server_obj:         server_obj,
 			verbose:            config_obj.Verbose,
 			ca_pool:            CA_Pool,
-			api_client_factory: grpc_client.NewDirectConnectionClient(),
+			api_client_factory: grpc_client.Factory,
 			wg:                 wg,
 		},
 	)
@@ -1237,9 +1257,10 @@ func StartMonitoringService(
 	mux := api_utils.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	server := &http.Server{
-		Addr:     bind_addr,
-		Handler:  mux,
-		ErrorLog: logging.NewPlainLogger(config_obj, &logging.FrontendComponent),
+		Addr:    bind_addr,
+		Handler: mux,
+		ErrorLog: utils.NewStandardLogger(
+			logging.NewPlainLogger(config_obj, &logging.FrontendComponent)),
 	}
 
 	wg.Add(1)

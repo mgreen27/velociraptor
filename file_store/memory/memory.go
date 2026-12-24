@@ -174,6 +174,7 @@ func (self *MemoryFileStore) StatFile(path api.FSPathSpec) (api.FileInfo, error)
 
 	res := &vtesting.MockFileInfo{
 		Name_:     path.Base(),
+		PathSpec_: path,
 		FullPath_: filename,
 	}
 
@@ -210,6 +211,7 @@ func (self *MemoryFileStore) Move(src, dest api.FSPathSpec) error {
 	self.Data.Set(dest_filename, buff)
 	self.Paths.Set(dest_filename, dest)
 	self.Data.Delete(src_filename)
+	self.Paths.Delete(src_filename)
 	return nil
 }
 
@@ -283,7 +285,7 @@ func (self *MemoryFileStore) ListDirectory(root_path api.FSPathSpec) ([]api.File
 			// The next level after root_path
 			name := components[len(root_components)]
 			child := root_path.AddUnsafeChild(name).
-				SetType(api.PATH_TYPE_DATASTORE_DIRECTORY)
+				SetType(api.PATH_TYPE_FILESTORE_DIRECTORY)
 
 			new_child := &vtesting.MockFileInfo{
 				Name_:     child.Base(),
@@ -373,8 +375,8 @@ func cleanPathForWindows(result string) string {
 	// Sanitize it on windows to convert back to a common format
 	// for comparisons.
 	if runtime.GOOS == "windows" {
-		return path.Clean(strings.Replace(strings.TrimPrefix(
-			result, path_specs.WINDOWS_LFN_PREFIX), "\\", "/", -1))
+		return path.Clean(strings.ReplaceAll(strings.TrimPrefix(
+			result, path_specs.WINDOWS_LFN_PREFIX), "\\", "/"))
 	}
 
 	return result

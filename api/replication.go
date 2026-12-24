@@ -161,9 +161,9 @@ func (self *ApiServer) WatchEvent(
 	// This name is taken from the certificate usually
 	// VelociraptorServer.
 	user_name := user_record.Name
-	if user_name != utils.GetSuperuserName(config_obj) {
+	if !utils.IsSuperuser(config_obj, user_name) {
 		// Check that the principal is allowed to issue queries.
-		permissions := acls.ANY_QUERY
+		permissions := acls.API_QUERY
 		ok, err := services.CheckAccess(
 			config_obj, user_name, permissions, acls.READ_RESULTS)
 		if err != nil {

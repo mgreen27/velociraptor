@@ -20,14 +20,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/Velocidex/yaml/v2"
 	errors "github.com/go-errors/errors"
 	"www.velocidex.com/golang/velociraptor/config"
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
@@ -38,6 +36,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/startup"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 )
 
@@ -220,7 +219,7 @@ func doArtifactCollect() error {
 	scope := manager.BuildScope(services.ScopeBuilder{
 		Config:     config_obj,
 		ACLManager: acl_managers.NullACLManager{},
-		Logger:     log.New(logger, "", 0),
+		Logger:     logger,
 		Env: ordereddict.NewDict().
 			Set("Artifacts", *artifact_command_collect_names).
 			Set("Output", *artifact_command_collect_output).
@@ -462,7 +461,7 @@ func doArtifactCLIHelp(
 	if err != nil {
 		return err
 	}
-	app.UsageForContextWithTemplate(
+	err = app.UsageForContextWithTemplate(
 		parse_context, 2, fmt.Sprintf(`
 usage: {{.App.Name}} [<common flags> ...] -r %v [<artifact params> ...]:
 
@@ -472,6 +471,9 @@ Common Flags:
 {{with .Context.Flags|FlagsToTwoColumns}}{{FormatTwoColumnsWithIndent . 4 2}}{{end}}
 Artifact Parameters:
 `, artifact.Name, artifact.Description))
+	if err != nil {
+		return err
+	}
 
 	for _, param := range artifact.Parameters {
 		desc := strings.TrimSpace(param.Description)

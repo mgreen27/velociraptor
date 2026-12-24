@@ -57,14 +57,9 @@ func (self FlowsPlugin) Call(
 			return
 		}
 
-		client_info_manager, err := services.GetClientInfoManager(config_obj)
-		if err != nil {
-			scope.Log("flows: %v", err)
-			return
-		}
-
 		// Check the client exists at all.
-		_, err = client_info_manager.Get(ctx, arg.ClientId)
+		_, err = services.GetClientInfoItem(
+			ctx, config_obj, arg.ClientId, services.CheckForPresence)
 		if err != nil {
 			scope.Log("flows: unable to get client %v: %v",
 				arg.ClientId, err)
@@ -193,8 +188,10 @@ func (self *CancelFlowFunction) Call(ctx context.Context,
 		scope.Log("cancel_flow: %v", err)
 		return vfilter.Null{}
 	}
+
+	principal := vql_subsystem.GetPrincipal(scope)
 	res, err := launcher.CancelFlow(ctx, config_obj,
-		arg.ClientId, arg.FlowId, "VQL query")
+		arg.ClientId, arg.FlowId, principal)
 	if err != nil {
 		scope.Log("cancel_flow: %v", err.Error())
 		return vfilter.Null{}

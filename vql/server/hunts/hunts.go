@@ -37,6 +37,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/services/hunt_dispatcher"
 	"www.velocidex.com/golang/velociraptor/utils"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
+	"www.velocidex.com/golang/velociraptor/vql/tools"
 	"www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
 )
@@ -185,70 +186,90 @@ func (self HuntResultsPlugin) Call(
 			return
 		}
 
-		available_artifacts, err := self.GetAvailableArtifacts(ctx, config_obj, arg.HuntId)
-		if err != nil {
-			scope.Log("hunt_results: %v", err)
-			return
-		}
-
-		if len(available_artifacts) == 0 {
-			scope.Log("hunt_results: not artifacts available")
-			return
-		}
-
-		// If no artifact is specified, get the first one from
-		// the hunt.
-		if arg.Artifact == "" {
-			arg.Artifact = available_artifacts[0]
-		} else if arg.Source != "" {
-			arg.Artifact = paths.FullArtifactName(arg.Artifact, arg.Source)
-		}
-
-		if !utils.InString(available_artifacts, arg.Artifact) {
-			scope.Log("hunt_results: artifact %v not available in hunt. "+
-				"Available artifacts are %v",
-				arg.Artifact, strings.Join(available_artifacts, ", "))
-			return
-		}
-
 		if len(arg.Orgs) == 0 {
 			arg.Orgs = append(arg.Orgs, config_obj.OrgId)
 		}
 
 		principal := vql_subsystem.GetPrincipal(scope)
 
-		org_manager, err := services.GetOrgManager()
-		if err != nil {
-			return
-		}
-
+	orgs_loop:
 		for _, org_id := range arg.Orgs {
-			org_config_obj, err := org_manager.GetOrgConfig(org_id)
-			if err != nil {
-				continue
+			org_id := utils.NormalizedOrgId(org_id)
+
+			// Operate on another org through the query plugin.
+			if !utils.CompareOrgIds(org_id, config_obj.OrgId) {
+				pl := &tools.QueryPlugin{}
+				args.Delete("orgs")
+				row_chan := pl.Call(ctx, scope, ordereddict.NewDict().
+					Set("query", "SELECT * FROM hunt_results(`**`=Args)").
+					Set("env", ordereddict.NewDict().Set("Args", args)).
+					Set("org_id", org_id))
+				for {
+					select {
+					case <-ctx.Done():
+						return
+
+					case row, ok := <-row_chan:
+						if !ok {
+							continue orgs_loop
+						}
+
+						row_dict, ok := row.(*ordereddict.Dict)
+						if ok {
+							row_dict.Set("OrgId", org_id)
+						}
+						output_chan <- row
+					}
+				}
 			}
 
 			// Make sure the principal has read access in this org.
 			permissions := acls.READ_RESULTS
 			perm, err := services.CheckAccess(
-				org_config_obj, principal, permissions)
+				config_obj, principal, permissions)
 			if !perm || err != nil {
 				continue
 			}
 
-			indexer, err := services.GetIndexer(org_config_obj)
+			available_artifacts, err := self.GetAvailableArtifacts(ctx, config_obj, arg.HuntId)
+			if err != nil {
+				scope.Log("hunt_results: %v", err)
+				continue
+			}
+
+			if len(available_artifacts) == 0 {
+				scope.Log("hunt_results: no artifacts available")
+				continue
+			}
+
+			// If no artifact is specified, get the first one from
+			// the hunt.
+			if arg.Artifact == "" {
+				arg.Artifact = available_artifacts[0]
+			} else if arg.Source != "" {
+				arg.Artifact = paths.FullArtifactName(arg.Artifact, arg.Source)
+			}
+
+			if !utils.InString(available_artifacts, arg.Artifact) {
+				scope.Log("hunt_results: artifact %v not available in hunt. "+
+					"Available artifacts are %v",
+					arg.Artifact, strings.Join(available_artifacts, ", "))
+				return
+			}
+
+			indexer, err := services.GetIndexer(config_obj)
 			if err != nil {
 				return
 			}
 
-			hunt_dispatcher, err := services.GetHuntDispatcher(org_config_obj)
+			hunt_dispatcher, err := services.GetHuntDispatcher(config_obj)
 			if err != nil {
 				return
 			}
 
 			options := services.FlowSearchOptions{BasicInformation: true}
 			flow_chan, _, err := hunt_dispatcher.GetFlows(
-				ctx, org_config_obj, options, scope, arg.HuntId, 0)
+				ctx, config_obj, options, scope, arg.HuntId, 0)
 			if err != nil {
 				// If there are no flows in this hunt - it is not an
 				// error it just means no results.
@@ -260,7 +281,7 @@ func (self HuntResultsPlugin) Call(
 				// Use the indexer for enriching with Fqdn
 				fqdn := ""
 				api_client, err := indexer.FastGetApiClient(ctx,
-					org_config_obj, flow_details.Context.ClientId)
+					config_obj, flow_details.Context.ClientId)
 				if err == nil {
 					if api_client.OsInfo != nil {
 						fqdn = api_client.OsInfo.Fqdn
@@ -273,12 +294,12 @@ func (self HuntResultsPlugin) Call(
 				// type MODE_CLIENT because hunts never run on the
 				// server.
 				path_manager := artifact_paths.NewArtifactPathManagerWithMode(
-					org_config_obj,
+					config_obj,
 					flow_details.Context.ClientId,
 					flow_details.Context.SessionId,
 					artifact_name, artifact_modes.MODE_CLIENT)
 
-				file_store_factory := file_store.GetFileStore(org_config_obj)
+				file_store_factory := file_store.GetFileStore(config_obj)
 
 				reader, err := result_sets.NewResultSetReader(
 					file_store_factory, path_manager.Path())
@@ -292,8 +313,11 @@ func (self HuntResultsPlugin) Call(
 				for row := range reader.Rows(ctx) {
 					row.Set("FlowId", flow_details.Context.SessionId).
 						Set("ClientId", flow_details.Context.ClientId).
-						Set("_OrgId", org_id).
 						Set("Fqdn", fqdn)
+
+					if len(arg.Orgs) > 1 {
+						row.Set("OrgId", org_id)
+					}
 
 					select {
 					case <-ctx.Done():

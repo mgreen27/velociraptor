@@ -24,7 +24,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"io/ioutil"
@@ -42,10 +41,10 @@ import (
 	"github.com/Velocidex/ordereddict"
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
-	"gopkg.in/yaml.v2"
 	"www.velocidex.com/golang/velociraptor/build"
 	"www.velocidex.com/golang/velociraptor/constants"
 	"www.velocidex.com/golang/velociraptor/json"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 )
 
 // Run with DEBUG=1 environment variable to see more debug messages.
@@ -207,7 +206,8 @@ func Auto() error {
 func AutoDev() error {
 	return Builder{goos: runtime.GOOS,
 		arch:        runtime.GOARCH,
-		extra_tags:  " yara ",
+		extra_tags:  " yara dev ",
+		sumo:        true,
 		filename:    "velociraptor",
 		extra_flags: []string{"-race"}}.Run()
 }
@@ -225,7 +225,7 @@ func Release(ctx context.Context) error {
 		return err
 	}
 
-	err = UpdateVersionInfo()
+	err = build.UpdateVersionInfo()
 	if err != nil {
 		return err
 	}
@@ -268,7 +268,7 @@ func Linux() error {
 
 func LinuxDebug() error {
 	return Builder{
-		extra_tags:  " release yara ",
+		extra_tags:  " release yara dev ",
 		goos:        "linux",
 		debug_build: true,
 		arch:        "amd64"}.Run()
@@ -399,21 +399,6 @@ func LinuxMips() error {
 	}.Run()
 }
 
-// Builds a Development binary. This does not embed things like GUI
-// resources to allow them to be loaded from the local directory.
-func Dev(ctx context.Context) error {
-	cc, err := getToolchainCC(ctx, "windows/amd64")
-	if err != nil {
-		return err
-	}
-
-	return Builder{
-		goos:        "linux",
-		arch:        "amd64",
-		cc:          cc,
-		extra_flags: []string{"-race"}}.Run()
-}
-
 // Cross compile the windows binary using mingw. Note that this does
 // not run the race detector because the ubuntu distribution of mingw
 // does not include tsan.
@@ -470,7 +455,7 @@ func WindowsDev(ctx context.Context) error {
 
 	return Builder{
 		goos:       "windows",
-		extra_tags: " release yara ",
+		extra_tags: " release yara dev ",
 		cc:         cc,
 		filename:   "velociraptor",
 		arch:       "amd64"}.Run()
@@ -652,6 +637,7 @@ func build_gui_files() error {
 
 		fd, err := os.OpenFile(keep_path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 		if err == nil {
+			fd.WriteString("\n")
 			fd.Close()
 		}
 	}
@@ -712,8 +698,6 @@ func musl_exists() bool {
 	return err == nil
 }
 
-// Temporarily manipulate the generated file until
-// https://github.com/UnnoTed/fileb0x/pull/46 goes in.
 func replace_string_in_file(filename string, old string, new string) error {
 	read, err := ioutil.ReadFile(filename)
 	if err != nil {
@@ -771,57 +755,6 @@ func UpdateDependentTools() error {
 
 	_, err = outfd.Write(data)
 	return err
-}
-
-func UpdateVersionInfo() error {
-	read, err := ioutil.ReadFile("docs/winres/winres_template.json")
-	if err != nil {
-		return err
-	}
-
-	v, err := semver.NewVersion(constants.VERSION)
-	if err != nil {
-		return err
-	}
-
-	var prerelease int64
-	prerelease_str := v.Prerelease()
-	if prerelease_str != "" {
-		if !strings.HasPrefix(prerelease_str, "rc") {
-			return errors.New("Prerelease version should start with rc")
-		}
-
-		prerelease, err = strconv.ParseInt(prerelease_str[2:], 0, 0)
-		if err != nil {
-			return errors.New("Prerelease version should start with rc followed by numbers")
-		}
-	}
-
-	version := fmt.Sprintf("%d.%d.%d.%d", v.Major(), v.Minor(),
-		v.Patch(), prerelease)
-	newContents := strings.Replace(string(read), "0.0.0.0", version, -1)
-	err = ioutil.WriteFile("docs/winres/winres.json",
-		[]byte(newContents), 0644)
-	if err != nil {
-		return err
-	}
-
-	command := []string{"make",
-		"--in", "docs/winres/winres.json", "--out", "bin/rsrc"}
-
-	err = sh.Run("go-winres", command...)
-	if err != nil {
-		err = sh.Run(mg.GoCmd(), "install", "github.com/tc-hib/go-winres@d743268d7ea168077ddd443c4240562d4f5e8c3e")
-		if err != nil {
-			return err
-		}
-
-		err = sh.Run("go-winres", command...)
-
-		return err
-	}
-
-	return nil
 }
 
 type Package struct {
@@ -1030,6 +963,12 @@ func Container() error {
 
 func getToolchainCC(
 	ctx context.Context, target string) (string, error) {
+
+	err := build.UpdateVersionInfo()
+	if err != nil {
+		return "", err
+	}
+
 	toolchain_dir_abs, err := filepath.Abs(toolchain_dir)
 	if err != nil {
 		return "", err

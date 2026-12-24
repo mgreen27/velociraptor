@@ -28,7 +28,6 @@ import (
 	"strings"
 	"time"
 
-	csrf "filippo.io/csrf/gorilla"
 	"github.com/andybalholm/brotli"
 	errors "github.com/go-errors/errors"
 	"github.com/lpar/gzipped"
@@ -37,6 +36,7 @@ import (
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
 	gui_assets "www.velocidex.com/golang/velociraptor/gui/velociraptor"
 	"www.velocidex.com/golang/velociraptor/services"
+	"www.velocidex.com/golang/velociraptor/utils"
 	vutils "www.velocidex.com/golang/velociraptor/utils"
 )
 
@@ -79,6 +79,8 @@ func GetTemplateHandler(
 
 	return api_utils.HandlerFunc(nil,
 		func(w http.ResponseWriter, r *http.Request) {
+			defer utils.CheckForPanic("GetTemplateHandler")
+
 			userinfo := GetUserInfo(r.Context(), config_obj)
 
 			// This should never happen!
@@ -96,7 +98,6 @@ func GetTemplateHandler(
 
 			args := gui_assets.HTMLtemplateArgs{
 				Timestamp: time.Now().UTC().UnixNano() / 1000,
-				CsrfToken: csrf.Token(r),
 				BasePath:  api_utils.GetBasePath(config_obj),
 				Heading:   "Heading",
 				UserTheme: user_options.Theme,

@@ -1050,8 +1050,9 @@ type OrgRedirection struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The OrgId to be redirected - this should be unique on the
 	// server.
-	OrgId           string `protobuf:"bytes,1,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
-	OrgName         string `protobuf:"bytes,2,opt,name=org_name,json=orgName,proto3" json:"org_name,omitempty"`
+	OrgId   string `protobuf:"bytes,1,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
+	OrgName string `protobuf:"bytes,2,opt,name=org_name,json=orgName,proto3" json:"org_name,omitempty"`
+	// The org id that will be mapped on the remote server.
 	RedirectedOrgId string `protobuf:"bytes,6,opt,name=redirected_org_id,json=redirectedOrgId,proto3" json:"redirected_org_id,omitempty"`
 	// A path to an API config file created by the remote server. The
 	// API user should have the impersonate permission so it can relay
@@ -1208,13 +1209,19 @@ func (x *APIConfig) GetPinnedGwName() string {
 
 // Configuration to be consumed by api clients.
 type ApiClientConfig struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	CaCertificate       string                 `protobuf:"bytes,1,opt,name=ca_certificate,json=caCertificate,proto3" json:"ca_certificate,omitempty"`
-	ClientCert          string                 `protobuf:"bytes,2,opt,name=client_cert,json=clientCert,proto3" json:"client_cert,omitempty"`
-	ClientPrivateKey    string                 `protobuf:"bytes,3,opt,name=client_private_key,json=clientPrivateKey,proto3" json:"client_private_key,omitempty"`
-	ApiConnectionString string                 `protobuf:"bytes,4,opt,name=api_connection_string,json=apiConnectionString,proto3" json:"api_connection_string,omitempty"`
-	Name                string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
-	PinnedServerName    string                 `protobuf:"bytes,6,opt,name=pinned_server_name,json=pinnedServerName,proto3" json:"pinned_server_name,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CaCertificate string                 `protobuf:"bytes,1,opt,name=ca_certificate,json=caCertificate,proto3" json:"ca_certificate,omitempty"`
+	ClientCert    string                 `protobuf:"bytes,2,opt,name=client_cert,json=clientCert,proto3" json:"client_cert,omitempty"`
+	// The fingerprint calculated from client_cert above. This field
+	// is just a helpful reminder in the api config file - we dont
+	// really use it.
+	ClientCertFingerprint string `protobuf:"bytes,8,opt,name=client_cert_fingerprint,json=clientCertFingerprint,proto3" json:"client_cert_fingerprint,omitempty"`
+	ClientPrivateKey      string `protobuf:"bytes,3,opt,name=client_private_key,json=clientPrivateKey,proto3" json:"client_private_key,omitempty"`
+	ApiConnectionString   string `protobuf:"bytes,4,opt,name=api_connection_string,json=apiConnectionString,proto3" json:"api_connection_string,omitempty"`
+	// The name in the certificate. This field is just a helpful
+	// reminder in the api config file - we dont really use it.
+	Name             string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	PinnedServerName string `protobuf:"bytes,6,opt,name=pinned_server_name,json=pinnedServerName,proto3" json:"pinned_server_name,omitempty"`
 	// This is 4mb by default but you can increase it if you like.
 	MaxGrpcRecvSize uint64 `protobuf:"varint,7,opt,name=max_grpc_recv_size,json=maxGrpcRecvSize,proto3" json:"max_grpc_recv_size,omitempty"`
 	unknownFields   protoimpl.UnknownFields
@@ -1261,6 +1268,13 @@ func (x *ApiClientConfig) GetCaCertificate() string {
 func (x *ApiClientConfig) GetClientCert() string {
 	if x != nil {
 		return x.ClientCert
+	}
+	return ""
+}
+
+func (x *ApiClientConfig) GetClientCertFingerprint() string {
+	if x != nil {
+		return x.ClientCertFingerprint
 	}
 	return ""
 }
@@ -2457,6 +2471,14 @@ type FrontendResourceControl struct {
 	// log messages before forwarding them to the server (default 600
 	// second).
 	DefaultMonitoringLogBatchTime uint64 `protobuf:"varint,32,opt,name=default_monitoring_log_batch_time,json=defaultMonitoringLogBatchTime,proto3" json:"default_monitoring_log_batch_time,omitempty"`
+	// The maximum bytes a collection may upload when neither the
+	// request nor its artifacts set a limit (default 1gb).
+	DefaultMaxUploadBytes uint64 `protobuf:"varint,37,opt,name=default_max_upload_bytes,json=defaultMaxUploadBytes,proto3" json:"default_max_upload_bytes,omitempty"`
+	// The timeout in seconds of each artifact in a collection when
+	// neither the request nor the artifact sets one (default 600
+	// seconds, applied by the client). Event queries are not
+	// affected.
+	DefaultCollectionTimeout uint64 `protobuf:"varint,38,opt,name=default_collection_timeout,json=defaultCollectionTimeout,proto3" json:"default_collection_timeout,omitempty"`
 	// Disables file buffering for event queues. This may result in
 	// poor performance under load.
 	DisableFileBuffering bool `protobuf:"varint,33,opt,name=disable_file_buffering,json=disableFileBuffering,proto3" json:"disable_file_buffering,omitempty"`
@@ -2636,6 +2658,20 @@ func (x *FrontendResourceControl) GetDefaultLogBatchTime() uint64 {
 func (x *FrontendResourceControl) GetDefaultMonitoringLogBatchTime() uint64 {
 	if x != nil {
 		return x.DefaultMonitoringLogBatchTime
+	}
+	return 0
+}
+
+func (x *FrontendResourceControl) GetDefaultMaxUploadBytes() uint64 {
+	if x != nil {
+		return x.DefaultMaxUploadBytes
+	}
+	return 0
+}
+
+func (x *FrontendResourceControl) GetDefaultCollectionTimeout() uint64 {
+	if x != nil {
+		return x.DefaultCollectionTimeout
 	}
 	return 0
 }
@@ -4065,6 +4101,9 @@ type Defaults struct {
 	// passed internally. For debugging it is useful to have a written
 	// record though. Enabling this will also write them to disk.
 	WriteInternalEvents bool `protobuf:"varint,53,opt,name=write_internal_events,json=writeInternalEvents,proto3" json:"write_internal_events,omitempty"`
+	// The temporary directory to set. This overrides the
+	// Client.tempdir_* settings and can also apply to the server.
+	Tempdir string `protobuf:"bytes,61,opt,name=tempdir,proto3" json:"tempdir,omitempty"`
 	// DEPRECATED: The below are deprecated and will be moved by the
 	// upgrade code.
 	AllowedPlugins                        []string `protobuf:"bytes,10,rep,name=allowed_plugins,json=allowedPlugins,proto3" json:"allowed_plugins,omitempty"`
@@ -4395,6 +4434,13 @@ func (x *Defaults) GetWriteInternalEvents() bool {
 		return x.WriteInternalEvents
 	}
 	return false
+}
+
+func (x *Defaults) GetTempdir() string {
+	if x != nil {
+		return x.Tempdir
+	}
+	return ""
 }
 
 func (x *Defaults) GetAllowedPlugins() []string {
@@ -4852,8 +4898,14 @@ type Security struct {
 	// are accepted. By default a regex is not specified, meaning that
 	// clients may not label themselves.
 	ClientSelfLabelsRegex string `protobuf:"bytes,62,opt,name=client_self_labels_regex,json=clientSelfLabelsRegex,proto3" json:"client_self_labels_regex,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Recent versions of Velociraptor pin API client certificates by
+	// recording their fingerprint in the user record. This allows
+	// those certificates to be easily rotated - Velociraptor will
+	// reject older certificates if the certificate was reissued. This
+	// setting disables this pinning - not recommended to set!
+	DisableApiCertificatePinning bool `protobuf:"varint,63,opt,name=disable_api_certificate_pinning,json=disableApiCertificatePinning,proto3" json:"disable_api_certificate_pinning,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *Security) Reset() {
@@ -5003,6 +5055,13 @@ func (x *Security) GetClientSelfLabelsRegex() string {
 		return x.ClientSelfLabelsRegex
 	}
 	return ""
+}
+
+func (x *Security) GetDisableApiCertificatePinning() bool {
+	if x != nil {
+		return x.DisableApiCertificatePinning
+	}
+	return false
 }
 
 type Config struct {
@@ -5423,11 +5482,12 @@ const file_config_proto_rawDesc = "" +
 	"\tbind_port\x18\x02 \x01(\rB\x18\xe2\xfc\xe3\xc4\x01\x12\x12\x10Port to bind to.R\bbindPort\x12b\n" +
 	"\vbind_scheme\x18\x03 \x01(\tBA\xe2\xfc\xe3\xc4\x01;\x123A scheme for the listening socket (e.g. tcp, unix).2\x04unixR\n" +
 	"bindScheme\x12\xcc\x01\n" +
-	"\x0epinned_gw_name\x18\x04 \x01(\tB\xa5\x01\xe2\xfc\xe3\xc4\x01\x9e\x01\x12\x9b\x01Gateway certificate will carry this common name. Note that this name is special because it allows auth bypass for internal gateway calls. Default (GRPC_GW)R\fpinnedGwName\"\xf9\x04\n" +
+	"\x0epinned_gw_name\x18\x04 \x01(\tB\xa5\x01\xe2\xfc\xe3\xc4\x01\x9e\x01\x12\x9b\x01Gateway certificate will carry this common name. Note that this name is special because it allows auth bypass for internal gateway calls. Default (GRPC_GW)R\fpinnedGwName\"\xb1\x05\n" +
 	"\x0fApiClientConfig\x12a\n" +
 	"\x0eca_certificate\x18\x01 \x01(\tB:\xe2\xfc\xe3\xc4\x014\x122The CA certificate used to verify API connections.R\rcaCertificate\x12\x97\x01\n" +
 	"\vclient_cert\x18\x02 \x01(\tBv\xe2\xfc\xe3\xc4\x01p\x12nA client certificate that belongs to this client. Generated from the 'velociraptor config api_client' command.R\n" +
-	"clientCert\x12]\n" +
+	"clientCert\x126\n" +
+	"\x17client_cert_fingerprint\x18\b \x01(\tR\x15clientCertFingerprint\x12]\n" +
 	"\x12client_private_key\x18\x03 \x01(\tB/\xe2\xfc\xe3\xc4\x01)\x12'Private key to go with the client_cert.R\x10clientPrivateKey\x12n\n" +
 	"\x15api_connection_string\x18\x04 \x01(\tB:\xe2\xfc\xe3\xc4\x014\x122Location where the api endpoint will be available.R\x13apiConnectionString\x12?\n" +
 	"\x04name\x18\x05 \x01(\tB+\xe2\xfc\xe3\xc4\x01%\x12#The CommonName for this API client.R\x04name\x12,\n" +
@@ -5538,8 +5598,7 @@ const file_config_proto_rawDesc = "" +
 	"dns_server\x18\a \x01(\tR\tdnsServer\x12\x1b\n" +
 	"\tapi_token\x18\t \x01(\tR\bapiToken\x12\x1b\n" +
 	"\tzone_name\x18\n" +
-	" \x01(\tR\bzoneName\"\xd3\n" +
-	"\n" +
+	" \x01(\tR\bzoneName\"\xca\v\n" +
 	"\x17FrontendResourceControl\x124\n" +
 	"\x16connections_per_second\x18\x01 \x01(\x04R\x14connectionsPerSecond\x128\n" +
 	"\x18notifications_per_second\x18\x02 \x01(\x04R\x16notificationsPerSecond\x124\n" +
@@ -5561,7 +5620,9 @@ const file_config_proto_rawDesc = "" +
 	"'client_info_skip_writing_legacy_records\x18\" \x01(\bR\"clientInfoSkipWritingLegacyRecords\x125\n" +
 	"\x17max_journal_buffer_size\x18\x1c \x01(\x03R\x14maxJournalBufferSize\x123\n" +
 	"\x16default_log_batch_time\x18\x1f \x01(\x04R\x13defaultLogBatchTime\x12H\n" +
-	"!default_monitoring_log_batch_time\x18  \x01(\x04R\x1ddefaultMonitoringLogBatchTime\x124\n" +
+	"!default_monitoring_log_batch_time\x18  \x01(\x04R\x1ddefaultMonitoringLogBatchTime\x127\n" +
+	"\x18default_max_upload_bytes\x18% \x01(\x04R\x15defaultMaxUploadBytes\x12<\n" +
+	"\x1adefault_collection_timeout\x18& \x01(\x04R\x18defaultCollectionTimeout\x124\n" +
 	"\x16disable_file_buffering\x18! \x01(\bR\x14disableFileBuffering\x12*\n" +
 	"\x11housekeep_op_rate\x18# \x01(\x03R\x0fhousekeepOpRate\x123\n" +
 	"\x15housekeep_concurrency\x18$ \x01(\x03R\x14housekeepConcurrency\"\xa1\x13\n" +
@@ -5696,7 +5757,7 @@ const file_config_proto_rawDesc = "" +
 	"\x11scheduler_service\x18\x1d \x01(\bR\x10schedulerService\x12%\n" +
 	"\x0ebackup_service\x18\x1e \x01(\bR\rbackupService\x12+\n" +
 	"\x11http_communicator\x18\x1b \x01(\bR\x10httpCommunicator\x12,\n" +
-	"\x12client_event_table\x18\x1c \x01(\bR\x10clientEventTable\"\xa4\x15\n" +
+	"\x12client_event_table\x18\x1c \x01(\bR\x10clientEventTable\"\xbe\x15\n" +
 	"\bDefaults\x12*\n" +
 	"\x11hunt_expiry_hours\x18\x01 \x01(\x03R\x0fhuntExpiryHours\x12=\n" +
 	"\x1bhunt_dispatcher_refresh_sec\x18+ \x01(\x03R\x18huntDispatcherRefreshSec\x12?\n" +
@@ -5738,7 +5799,8 @@ const file_config_proto_rawDesc = "" +
 	"\x17indexed_client_metadata\x183 \x03(\tR\x15indexedClientMetadata\x12C\n" +
 	"\x1edisable_active_inflight_checks\x184 \x01(\bR\x1bdisableActiveInflightChecks\x12.\n" +
 	"\x13inflight_check_time\x18; \x01(\x03R\x11inflightCheckTime\x122\n" +
-	"\x15write_internal_events\x185 \x01(\bR\x13writeInternalEvents\x12'\n" +
+	"\x15write_internal_events\x185 \x01(\bR\x13writeInternalEvents\x12\x18\n" +
+	"\atempdir\x18= \x01(\tR\atempdir\x12'\n" +
 	"\x0fallowed_plugins\x18\n" +
 	" \x03(\tR\x0eallowedPlugins\x12+\n" +
 	"\x11allowed_functions\x18\v \x03(\tR\x10allowedFunctions\x12+\n" +
@@ -5774,7 +5836,7 @@ const file_config_proto_rawDesc = "" +
 	"\bhostname\x18\x06 \x01(\tR\bhostname\x12\x1f\n" +
 	"\x03env\x18\a \x03(\v2\r.proto.VQLEnvR\x03env\x12-\n" +
 	"\x12disabled_functions\x18\b \x03(\tR\x11disabledFunctions\x12)\n" +
-	"\x10disabled_plugins\x18\t \x03(\tR\x0fdisabledPlugins\"\x8f\a\n" +
+	"\x10disabled_plugins\x18\t \x03(\tR\x0fdisabledPlugins\"\xd6\a\n" +
 	"\bSecurity\x12?\n" +
 	"\x1callowed_file_accessor_prefix\x18\x01 \x03(\tR\x19allowedFileAccessorPrefix\x12=\n" +
 	"\x1bdenied_file_accessor_prefix\x18; \x03(\tR\x18deniedFileAccessorPrefix\x12;\n" +
@@ -5794,7 +5856,8 @@ const file_config_proto_rawDesc = "" +
 	"secretsDek\x12/\n" +
 	"\x14vql_must_use_secrets\x18\x05 \x01(\bR\x11vqlMustUseSecrets\x12*\n" +
 	"\x11shadowed_env_vars\x18\x04 \x03(\tR\x0fshadowedEnvVars\x127\n" +
-	"\x18client_self_labels_regex\x18> \x01(\tR\x15clientSelfLabelsRegex\"\xbd\r\n" +
+	"\x18client_self_labels_regex\x18> \x01(\tR\x15clientSelfLabelsRegex\x12E\n" +
+	"\x1fdisable_api_certificate_pinning\x18? \x01(\bR\x1cdisableApiCertificatePinning\"\xbd\r\n" +
 	"\x06Config\x12F\n" +
 	"\aversion\x18\b \x01(\v2\x0e.proto.VersionB\x1c\xe2\xfc\xe3\xc4\x01\x16\x12\x14Version information.R\aversion\x12J\n" +
 	"\x06Client\x18\x01 \x01(\v2\x13.proto.ClientConfigB\x1d\xe2\xfc\xe3\xc4\x01\x17\x12\x15Client configuration.R\x06Client\x12P\n" +

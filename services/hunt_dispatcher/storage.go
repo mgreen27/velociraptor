@@ -134,6 +134,10 @@ type HuntStorageManagerImpl struct {
 	// If any of the hunt objects are dirty this will be set.
 	dirty bool
 
+	// Set when a hunt was added, updated, or deleted and the index
+	// should be rebuilt before listing hunts.
+	index_stale bool
+
 	// The last time the index was flushed.
 	last_flush_time time.Time
 
@@ -328,6 +332,7 @@ func (self *HuntStorageManagerImpl) _SetHunt(
 	if hunt.State == api_proto.Hunt_DELETED {
 		delete(self.hunts, hunt.HuntId)
 		self.dirty = true
+		self.index_stale = true
 		self.last_update = utils.GetTime().Now()
 		return nil
 	}
@@ -360,6 +365,7 @@ func (self *HuntStorageManagerImpl) _SetHunt(
 		dirty: true,
 	}
 	self.dirty = true
+	self.index_stale = true
 	self._MaybeUpdateTimestamp(hunt.StartTime)
 
 	return db.SetSubject(
@@ -385,43 +391,60 @@ func (self *HuntStorageManagerImpl) GetTags(
 	return res
 }
 
-func (self *HuntStorageManagerImpl) ListHunts(
+func (self *HuntStorageManagerImpl) getHuntsRS(
 	ctx context.Context,
 	options result_sets.ResultSetOptions,
-	hunt_options services.GetHuntOptions,
-	offset int64, length int64) ([]*api_proto.Hunt, int64, error) {
+	hunt_options services.GetHuntOptions) (result_sets.ResultSetReader, error) {
 
 	hunt_path_manager := paths.NewHuntPathManager("")
 	file_store_factory := file_store.GetFileStore(self.config_obj)
 	rs_reader, err := result_sets.NewResultSetReaderWithOptions(
 		ctx, self.config_obj, file_store_factory,
 		hunt_path_manager.HuntIndex(), options)
-	if err != nil {
-		return nil, 0, err
+
+	if !self.I_am_master {
+		return rs_reader, err
 	}
 
-	// If the index is too old force it to refresh anyway so we always
-	// get fresh results.
+	// If the index is missing or too old force it to refresh anyway so
+	// we always get fresh results.
 	self.mu.Lock()
-	if rs_reader.MTime().Before(self.last_update) {
-		rs_reader.Close()
+	defer self.mu.Unlock()
 
-		_, err := self._FlushIndex(ctx)
-		if err != nil {
-			self.mu.Unlock()
-			return nil, 0, err
-		}
+	// Check if the index is usable.
 
-		// Reopen the index with fresh data.
-		rs_reader, err = result_sets.NewResultSetReaderWithOptions(
-			ctx, self.config_obj, file_store_factory,
-			hunt_path_manager.HuntIndex(), options)
-		if err != nil {
-			self.mu.Unlock()
-			return nil, 0, err
-		}
+	// Index is not stale and the reader is not fresher than the last
+	// update. We can use it!
+	if err == nil && rs_reader != nil &&
+		!self.index_stale && !rs_reader.MTime().Before(self.last_update) {
+		return rs_reader, err
 	}
-	self.mu.Unlock()
+
+	// Rebuild the index now.
+	if rs_reader != nil {
+		rs_reader.Close()
+	}
+
+	_, err = self._FlushIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Reopen the index with fresh data.
+	return result_sets.NewResultSetReaderWithOptions(
+		ctx, self.config_obj, file_store_factory,
+		hunt_path_manager.HuntIndex(), options)
+}
+
+func (self *HuntStorageManagerImpl) ListHunts(
+	ctx context.Context,
+	options result_sets.ResultSetOptions,
+	hunt_options services.GetHuntOptions,
+	offset int64, length int64) ([]*api_proto.Hunt, int64, error) {
+	rs_reader, err := self.getHuntsRS(ctx, options, hunt_options)
+	if err != nil {
+		return nil, 0, utils.NotFoundIsOK(err)
+	}
 
 	defer rs_reader.Close()
 
@@ -475,6 +498,7 @@ func (self *HuntStorageManagerImpl) LoadHuntsFromIndex(
 	defer self.mu.Unlock()
 
 	self.dirty = false
+	self.index_stale = false
 	self.hunts = make(map[string]*HuntRecord)
 
 	hunt_path_manager := paths.NewHuntPathManager("")
@@ -706,7 +730,7 @@ func (self *HuntStorageManagerImpl) UpdateHuntCache(hunt_obj *api_proto.Hunt) {
 		}
 		self.dirty = true
 
-		// The old hunt record is newer than the one on disk, ignore it.
+		// The old hunt record is newer than the one to update - ignore the update.
 	} else if old_hunt_record.Version > hunt_obj.Version {
 		return
 	}
@@ -727,6 +751,7 @@ func (self *HuntStorageManagerImpl) UpdateHuntCache(hunt_obj *api_proto.Hunt) {
 	self.dirty = true
 
 	self.hunts[hunt_obj.HuntId] = old_hunt_record
+	self.index_stale = true
 	self.last_update = utils.GetTime().Now()
 }
 
@@ -786,6 +811,7 @@ func (self *HuntStorageManagerImpl) DeleteHunt(
 	delete(self.hunts, hunt_id)
 	self.last_update = utils.GetTime().Now()
 	self.dirty = true
+	self.index_stale = true
 	self.mu.Unlock()
 
 	self.Debug("DeleteHunt: %v", hunt_id)

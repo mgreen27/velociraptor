@@ -1,10 +1,12 @@
 package vql
 
 import (
+	"runtime"
 	"strings"
 
 	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/acls"
+	"www.velocidex.com/golang/velociraptor/utils"
 )
 
 // Where is the plugin allowed to run on.
@@ -31,6 +33,17 @@ func (self *MetadataBuilder) Permissions(perms ...acls.ACL_PERMISSION) *Metadata
 }
 
 func (self *MetadataBuilder) Build() *ordereddict.Dict {
+	// Report the location of our caller - this is usually the Info()
+	// function of the plugin definition.
+	pc, _, _, ok := runtime.Caller(1)
+	if ok {
+		fn := runtime.FuncForPC(pc)
+		file, line := fn.FileLine(pc)
+		self.Dict.
+			Set("Line", line).
+			Set("File", strings.TrimPrefix(file, utils.ProjectRoot)).
+			Set("Fn", fn.Name())
+	}
 	return self.Dict
 }
 

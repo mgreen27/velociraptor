@@ -1,0 +1,391 @@
+# MCP server
+
+This is a Model Context Protocol (MCP) server that lets AI clients
+(Claude Code, Claude Desktop and other MCP clients) work with a
+Velociraptor deployment through a small set of tools.
+
+## How it works
+
+Like the LSP server (`services/lsp`), the MCP server consists of two
+components:
+
+1. The `velociraptor mcp` command, which runs locally next to the AI
+   client and talks to it using the MCP protocol over stdin/stdout,
+   or runs on another host and serves it over HTTPS
+   ([Serving over HTTPS](#serving-over-https)).
+2. The Velociraptor API server.
+
+Every tool call is translated into calls on the Velociraptor API, made
+as the API user in the API client config. The server enforces that
+user's permissions and writes its audit records, so what a model can
+do is exactly what its API user can do. A watchdog (shared with the
+LSP server, `grpc_client.WatchedAPIClient`) reconnects when the API
+server stops answering.
+
+Unlike the LSP server, `velociraptor mcp` will not run with a server
+config as the superuser: it requires an API client config, so that
+everything a model does is attributed to, and limited by, a named API
+user.
+
+## Tools
+
+| Tier | Enabled by | Tools | Permissions needed |
+|---|---|---|---|
+| read | always | `find_clients`, `get_client`, `list_artifacts`, `get_artifact`, `list_collections`, `get_collection`, `get_results`, `list_hunts`, `get_hunt`, `get_hunt_flows`, `get_hunt_results`, `validate_vql` | `reader` role |
+| collect | `--enable collect` | `collect_artifact`, `cancel_collection` | `reader` role plus `collect_client` |
+| hunt | `--enable hunt` | `create_hunt`, `start_hunt`, `stop_hunt` | `reader` role plus `collect_client`, and `start_hunt` to start hunts |
+| query | `--enable query` | `run_vql` | `reader` role plus `any_query`, on its own API user |
+| server | `--enable server` | `collect_server_artifact` | `reader` role plus `collect_server` and each artifact's required permissions, on its own API user |
+
+`collect_artifact` and `create_hunt` take client artifacts only: a
+`client_event` artifact is a monitoring query that would run until the
+collection's timeout, and `server` and `server_event` artifacts work on
+the server's own data (its clients, hunts and users), which a client
+doesn't have.
+
+`collect_server_artifact` runs a `server` artifact on the server, with
+its parameters, as a stored collection with client ID `server`, as the
+GUI's Server Artifacts screen does. The model follows it with
+`get_collection` and reads its rows with `get_results`, both with
+`client_id` `server`. The server checks `collect_server` and the
+artifact's own required permissions. Some server artifacts change the
+server, such as `Server.Utils.DeleteClient` or
+`Server.Utils.DeleteFlow` (most of those only act when a parameter
+such as `ReallyDoIt` is set), so the tool is marked destructive and
+the server tier should have its own API user with only the permissions
+it needs.
+
+`collect_artifact` refuses an artifact meant for another OS than the
+client. If the model sets `force`, the user is asked to confirm through
+the AI client (MCP elicitation); a client that cannot ask, or a user
+who declines, means no collection. `--force_without_confirmation` skips
+the question, for unattended agents only.
+
+A collection is `queued` until its client picks it up (an offline
+client's collections stay queued, and the reply says when the client
+was last seen), then `running`, and ends `finished` or `error`.
+`unresponsive` means the client took the collection but has sent no
+update for over 5 minutes.
+
+`create_hunt` always creates a paused hunt, tagged `mcp`, which only
+needs `collect_client`: Velociraptor separates proposing a hunt from
+starting it. A hunt can collect several artifacts, each with its own
+parameters. An artifact meant for one OS only targets clients running
+that OS, so a hunt's OS specific artifacts must all be for the same OS;
+`Generic.` artifacts can go with any of them. `start_hunt` needs the `start_hunt` permission and asks the
+user to confirm, saying how many clients the hunt will reach; a client
+that cannot ask, or a user who declines, means the hunt stays paused.
+`--start_hunt_without_confirmation` skips the question, for unattended
+agents only.
+
+`validate_vql` checks VQL through the LSP endpoint without running it.
+`run_vql` runs VQL on the server like a notebook cell: it validates
+the query first and refuses one with errors, then returns at most
+`--page_rows` rows and stops the query there. The server stops a query
+a few seconds before `--call_timeout`, so a slow query returns the
+rows it had with a note rather than failing as if the server were
+down. The rows aren't stored, so there is no next page; the model is
+told to narrow the query instead. The query runs with the API user's
+own permissions, so with only the built-in `api` role (`any_query`
+and `read_results`) it can read and process data on the server but
+not run programs, write files, collect from clients or start hunts.
+
+Give the query tier its own API user, which means its own `velociraptor
+mcp`: one process runs as one API user, whatever tiers it enables. VQL
+has its own `collect_client()` and `hunt()` functions, so a user that
+has `any_query` together with `collect_client` or `start_hunt` can
+collect and start hunts through `run_vql`, without the confirmations,
+OS check and limits of the collect, hunt and server tools. So
+`velociraptor mcp` refuses to start with `--enable query` together with
+`collect`, `hunt` or `server`.
+
+With the query tier on, it also asks the server what its API user may
+do, in its own org and in every other org it belongs to, since
+`query(org_id=...)` can move a query there. That also catches a
+query-only process run as a user that can collect, or two processes
+sharing one API user. The rule is the built-in `api` role: the user
+may have `any_query` and `read_results`, and nothing else. VQL can
+reach almost every other permission one way or another: labeling a
+client can put it into a running hunt, `artifact_set()` changes what
+runs on clients, `query(runas=...)` runs as another user, and the
+admin permissions grant the rest. So every other permission is
+refused, the ones Velociraptor adds later among them, and so are the
+built-in `analyst`, `investigator` and `administrator` roles. If the
+server can't be reached at start, `velociraptor mcp` starts anyway,
+and `run_vql` asks before its first query and runs none until the
+server answers. If the server answers but can't say what the user may
+do, in some org or at all, it starts with a warning that says why,
+and `run_vql` refuses until it can. It asks again every 5 minutes, so a permission granted
+to the user later is seen then.
+
+`--allow_query_with_collect` allows both anyway; `velociraptor mcp` then
+prints a warning on every start and records it in the `--log` file.
+
+`get_hunt_results` returns a hunt's first 100 rows from all clients,
+which is all the API gives. For more, page through `get_hunt_flows`
+and read each client's rows with `get_results`; with the query tier
+enabled, the model is pointed at `run_vql` and `hunt_results()`
+instead.
+
+`find_clients`, `list_collections` and `list_hunts` page with
+`start_row`: each reply gives the total and, while there is more,
+`next_start_row`.
+
+Collections and hunts a model starts are limited by `--collect_max_rows`,
+`--collect_max_upload`, `--collect_timeout` and `--collect_cpu_limit`.
+Every reply is kept under `--reply_bytes` so results do not flood the
+model's context.
+
+## Getting started
+
+### 1. Create an API user
+
+Give each person (or automated agent) their own API user, with only
+the permissions it needs. On the server:
+
+```bash
+velociraptor --config server.config.yaml config api_client \
+    --name mcp-alice --role reader mcp-alice.api.yaml
+
+# Only to allow collections and paused hunts:
+velociraptor --config server.config.yaml acl grant mcp-alice \
+    '{"collect_client": true}' --merge
+
+# Only to allow starting hunts as well:
+velociraptor --config server.config.yaml acl grant mcp-alice \
+    '{"start_hunt": true}' --merge
+
+# For the query tier, a separate API user with the api role:
+velociraptor --config server.config.yaml config api_client \
+    --name mcp-alice-query --role api mcp-alice-query.api.yaml
+```
+
+`acl show mcp-alice` should list `read_results`, plus `collect_client`
+for the collect and hunt tiers and `start_hunt` to start hunts, and
+nothing else. The query tier's user should list only `read_results`
+and `any_query`, the `api` role. Do not use the `investigator`
+or `administrator` roles: they allow far more, such as running
+arbitrary VQL and changing server settings.
+
+The `.api.yaml` file holds a private key. Treat it like a password:
+mode 0600, never in git, chat or shared drives.
+
+The MCP's confirmations and limits only bind an agent that can't
+reach the key or the API some other way. An agent that can run shell
+commands as you can read a 0600 file as you. To keep the key out of
+its reach, run `velociraptor mcp` on another host: over SSH (set the
+client's command to `ssh mcp-host velociraptor --api_config ... mcp
+...`; a `command=` entry in that host's `authorized_keys` pins the
+SSH key to that one command, tiers included), or over HTTPS with a
+bearer token (see [Serving over HTTPS](#serving-over-https)). Either
+way, whatever lets the agent reach the MCP (the SSH key, or the bearer
+token) needs the same care: an agent that can use it directly can
+answer its own confirmations.
+
+### One person or many agents
+
+| Setup | API users | MCP entries |
+|---|---|---|
+| One person, watching each call | one with `reader` plus the grants above; a second with `api` for the query tier | one per API user |
+| The same, with subagents to keep large results out of the conversation | the same | the same, shared |
+| Agents with different trust, or nobody watching each call | one per role, for example `reader` for triage, `api` for analysis, `reader` plus `collect_client` for a responder | one per API user; give each subagent only its own entries |
+
+Tiers are fixed by `--enable` in the client's config, never by a tool
+argument, so an agent can't choose its own. When agents share an API
+user, only the AI client's tool lists keep them apart; separate API
+users let Velociraptor enforce it.
+
+### 2. Make sure the API is reachable
+
+`velociraptor mcp` runs next to the AI client and connects to the
+server's API, which listens on `127.0.0.1:8001` by default. `config
+api_client` writes that address into the key file, so:
+
+* **AI client on the server host:** nothing to change.
+* **AI client on another machine** (an analyst's laptop): expose the
+  API in `server.config.yaml`, restart the server, and create the key
+  after that change so it carries the right address:
+
+  ```yaml
+  API:
+    hostname: vr.example.com   # the name or IP the laptop connects to
+    bind_address: 0.0.0.0
+    bind_port: 8001
+  ```
+
+  Connections need a certificate signed by the server's CA, but still
+  allow port 8001 only from trusted networks. Check the key with
+  `grep api_connection_string mcp-alice.api.yaml`: it should show
+  `vr.example.com:8001`, not `127.0.0.1:8001`.
+
+### 3. Connect the AI client
+
+The AI client starts `velociraptor mcp` itself when a session begins;
+you never run it by hand. Use absolute paths, the same Velociraptor
+version as the server, and leave out `--enable collect` for a
+read-only user.
+
+Claude Code:
+
+```bash
+claude mcp add velociraptor --scope user -- /path/to/velociraptor \
+    --api_config /path/to/mcp-alice.api.yaml mcp \
+    --enable collect --log /path/to/mcp-calls.log
+```
+
+Claude Desktop and other MCP clients: add a local (stdio) server to the
+client's configuration, then restart the client completely.
+
+```json
+{
+  "mcpServers": {
+    "velociraptor": {
+      "command": "/path/to/velociraptor",
+      "args": ["--api_config", "/path/to/mcp-alice.api.yaml",
+               "mcp", "--enable", "collect",
+               "--log", "/path/to/mcp-calls.log"]
+    }
+  }
+}
+```
+
+On Windows, double the backslashes in JSON paths
+(`"C:\\Tools\\velociraptor.exe"`).
+
+In the client, let the read tools run without asking, and keep the
+collect, hunt and `run_vql` tools on ask every time.
+
+### 4. Check it works
+
+Ask the model "Which Velociraptor clients can you see?". It should call
+`find_clients`, and the call should appear in the `--log` file.
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Every call fails with a connection error | The key points at `127.0.0.1:8001` from another machine, or the port is blocked | Step 2 |
+| The client shows the server as failed at start | A relative path, a binary without `mcp`, or a file that is not an API client config | Run the configured command by hand |
+| `PermissionDenied ... COLLECT_CLIENT` | `--enable collect` without the `collect_client` permission | Grant it, or drop `--enable collect` |
+| `PermissionDenied ... COLLECT_SERVER` | `--enable server` without the `collect_server` permission | Grant it, or drop `--enable server` |
+| `--enable query with collect ...` at start | The query tier enabled together with `collect`, `hunt` or `server` | Run `query` as its own `velociraptor mcp` with its own API user, or pass `--allow_query_with_collect` |
+| `--enable query: API user ... has more than the api role` at start, or `run_vql is refused` | The query tier's API user has a permission besides `any_query` and `read_results`, in some org | Give the query tier its own API user with only the `api` role, or pass `--allow_query_with_collect` |
+| "no answer from the Velociraptor server" | The server was busy or unreachable for `--call_timeout` | Check the server; the watchdog reconnects on its own |
+
+## Serving over HTTPS
+
+With `--listen`, `velociraptor mcp` serves MCP over HTTP (the MCP
+streamable HTTP transport, at `/mcp`) instead of stdin/stdout. You
+start it yourself on a host that holds the `.api.yaml`; the AI client
+connects to it and holds only a bearer token. Without `--listen`
+nothing changes.
+
+Everything else works as over stdio: the API user, `--enable` and the
+limits are fixed when the process starts, and confirmations still go
+to the person through the AI client. Everyone with the token uses the
+MCP as that one API user, so for different users or tiers run one
+process each, on its own port with its own token.
+
+On the MCP host:
+
+```bash
+(umask 077; openssl rand -hex 32 > mcp-alice.token)  # private from the start
+chmod 600 mcp.key
+velociraptor --api_config mcp-alice.api.yaml mcp --enable collect \
+    --listen 0.0.0.0:8443 --token_file mcp-alice.token \
+    --tls_cert mcp.crt --tls_key mcp.key --log mcp-calls.log
+```
+
+In Claude Code, with the token in an environment variable. The
+single quotes keep the token out of Claude Code's config: it stores
+`${VELO_MCP_TOKEN}` and reads the variable when it connects.
+
+```bash
+claude mcp add --transport http velociraptor \
+    https://mcp-host.example.com:8443/mcp \
+    --header 'Authorization: Bearer ${VELO_MCP_TOKEN}'
+```
+
+* **The token** is required. Requests without it, or with another,
+  get 401 and a line in the `--log` file. It refuses to start if the
+  token holds fewer than 32 characters, fewer than 8 different ones,
+  or anything but printable ASCII, or, on Linux and macOS, if the
+  token file or the TLS key can be read by other users (on Windows,
+  check the files' permissions yourself, and note that `>` in Windows
+  PowerShell 5.1 writes UTF-16: use `| Set-Content -Encoding ascii`
+  instead). To change the token,
+  change the file and restart.
+* **The token is a credential.** HTTPS keeps the API key off the AI
+  client's machine, and limits such as `--collect_max_rows` still
+  apply to anyone with the token. But an agent that can read the
+  token, for example from an environment variable or a config file
+  while it runs shell commands as you, can call the MCP itself and
+  answer its own confirmations. For confirmations to bind an agent,
+  keep the token out of its reach too.
+* **TLS** is required unless the address is a loopback address, since
+  every request carries the token. Use a certificate the AI client
+  trusts. To let something else handle TLS, listen on `127.0.0.1`
+  behind a reverse proxy on the same host, or reach it through an SSH
+  tunnel (`ssh -L 8443:127.0.0.1:8443 mcp-host`).
+* **Web pages are refused,** as the MCP spec requires: requests with
+  an `Origin` header, or a `Sec-Fetch-Site` header other than `none`,
+  get 403, token or not, so a malicious page can't use your browser
+  to reach the MCP. This guards against web pages only: any other
+  program can leave these headers out, and what stops it is the token
+  (and TLS).
+* **A client in a browser or webview** sends an `Origin` header. List
+  its origin with `--allowed_origins https://app.example.com` (exact
+  origins, comma separated; `*`, `null`, and `http://` other than
+  `localhost` are refused). Requests from
+  a listed origin get CORS headers so the browser lets the client read
+  the replies, and they still need the token.
+* **Sessions** that see no request for `--session_timeout` are closed;
+  the AI client starts a new one.
+* **Clients:** any MCP client that can send an `Authorization` header,
+  such as Claude Code; one that sends an `Origin` header needs
+  `--allowed_origins`. Clients that only connect with OAuth, such as
+  claude.ai connectors, are not supported.
+
+## Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--enable` | none | Tiers to enable besides read: `collect`, `hunt`, `query`, `server` |
+| `--log` | none | Write one JSON line per tool call to this file |
+| `--collect_max_rows` | 10000 | Row limit for each collection a model starts, and for each client in a hunt |
+| `--collect_max_upload` | 104857600 | Upload byte limit for each collection |
+| `--collect_timeout` | 600 | Seconds before a collection is stopped |
+| `--collect_cpu_limit` | 50 | Endpoint CPU limit, in percent |
+| `--reply_bytes` | 24576 | Largest reply sent to the model |
+| `--page_rows` | 200 | Most rows in one page of results |
+| `--call_timeout` | 60 | Seconds before a tool call with no answer from the server fails |
+| `--force_without_confirmation` | off | Let `force` run without asking the user; unattended agents only |
+| `--start_hunt_without_confirmation` | off | Let `start_hunt` run without asking the user; unattended agents only |
+| `--listen` | none | Serve MCP over HTTP on this `host:port` instead of stdin/stdout |
+| `--token_file` | none | With `--listen`: file holding the bearer token callers must send |
+| `--tls_cert`, `--tls_key` | none | With `--listen`: TLS certificate and key (PEM); required unless the address is loopback |
+| `--session_timeout` | 3600 | With `--listen`: seconds before an idle session is closed |
+| `--allowed_origins` | none | With `--listen`: web origins whose requests are accepted (with CORS), for a client in a browser or webview; they still need the token |
+| `--allow_query_with_collect` | off | Allow `--enable query` together with `collect`, `hunt` or `server`, or with an API user that has more than the `api` role, which lets `run_vql` collect without those tools' confirmations |
+
+## Logging
+
+`--log` writes one JSON line per tool call: the API user, the tool,
+its arguments, how long it took, the reply size and any error. When
+the server refused part of a call that otherwise worked, such as a
+`collect_client()` or `label()` inside a `run_vql` query, the line also
+lists those refusals under `denied`. Over HTTP each line also has the
+`session` and the caller's `remote` address, and requests refused
+for a missing or wrong token, or for coming from a browser, are logged
+as `rejected request`: up to 10 a minute, with the rest counted in a
+`rejected requests not logged` line.
+Collections and hunts are also in the server's audit log
+(`Server.Audit.Logs`) under the API user's name.
+
+## Tests
+
+`go test ./services/mcp/` runs the tools against a fake API, and over
+the MCP protocol through an in-memory transport and over HTTP. The tool list is a
+golden fixture (`fixtures/TestToolList.golden`): update it with
+`-update` when a tool changes on purpose.
+
+`bin/mcp_test.go` runs the real binary against a running server when
+`VELOCIRAPTOR_API_CONFIG` names an API client config.

@@ -63,6 +63,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/vtesting"
 	vfilter "www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
+	"www.velocidex.com/golang/vfilter/types"
 )
 
 var (
@@ -278,7 +279,7 @@ func runTest(fixture *testFixture, sm *services.Service,
 	builder := services.ScopeBuilder{
 		Config:     config_obj,
 		ACLManager: acl_managers.NewRoleACLManager(config_obj, "administrator", "org_admin"),
-		Logger:     log.New(log_writer, "Velociraptor: ", 0),
+		Logger:     log_writer,
 		Uploader:   container,
 		Env: ordereddict.NewDict().
 			Set("GoldenOutput", tmpfile.Name()).
@@ -349,9 +350,7 @@ func runTest(fixture *testFixture, sm *services.Service,
 	}
 
 	// Purge any active index files
-	api.PurgeCache()
-
-	return result, nil
+	return result, api.PurgeCache()
 }
 
 func doGolden() error {
@@ -429,9 +428,7 @@ func doGolden() error {
 		default:
 		}
 
-		logger := log.New(os.Stderr, "golden: ", 0)
-
-		logger.Printf("Opening %v", file_path)
+		fmt.Fprintf(os.Stderr, "Opening %v", file_path)
 		data, err := ioutil.ReadFile(file_path)
 		if err != nil {
 			return fmt.Errorf("Reading file: %w", err)
@@ -534,14 +531,30 @@ func (self *MemoryLogWriter) Clear() {
 	self.logs = nil
 }
 
-func (self *MemoryLogWriter) Write(b []byte) (int, error) {
+func (self *MemoryLogWriter) Dump() (res []string) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 
-	self.logs = append(self.logs, string(b))
+	for _, l := range self.logs {
+		res = append(res, l)
+	}
 
-	logging.GetLogger(self.config_obj, &logging.ClientComponent).Info("%v", string(b))
-	return len(b), nil
+	return res
+}
+
+func (self *MemoryLogWriter) Printf(scope types.Scope,
+	format string, args ...interface{}) {
+	raw_msg := fmt.Sprintf(format, args...)
+	if !utils.ShouldLog(scope, raw_msg) {
+		return
+	}
+
+	self.mu.Lock()
+	defer self.mu.Unlock()
+
+	self.logs = append(self.logs, raw_msg)
+
+	logging.GetLogger(self.config_obj, &logging.ClientComponent).Info("%s", raw_msg)
 }
 
 func (self *MemoryLogWriter) Matches(pattern string) (bool, error) {
@@ -575,7 +588,7 @@ func (self MemoryLogPlugin) Call(
 		defer close(output_chan)
 
 		if log_writer != nil {
-			for _, line := range log_writer.logs {
+			for _, line := range log_writer.Dump() {
 				output_chan <- ordereddict.NewDict().
 					Set("Log", line)
 			}

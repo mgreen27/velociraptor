@@ -21,7 +21,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"time"
 
@@ -241,7 +240,7 @@ func doQuery() error {
 	builder := services.ScopeBuilder{
 		Config:     config_obj,
 		ACLManager: acl_managers.NullACLManager{},
-		Logger:     log.New(logger, "", 0),
+		Logger:     logger,
 		Env:        ordereddict.NewDict(),
 	}
 
@@ -325,7 +324,7 @@ func doQuery() error {
 	out_fd := os.Stdout
 	if *output_file != "" {
 		out_fd, err = os.OpenFile(*output_file,
-			os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+			utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 		if err != nil {
 			return err
 		}
@@ -338,7 +337,7 @@ func doQuery() error {
 	}()
 
 	if *trace_vql_flag {
-		scope.SetTracer(log.New(os.Stderr, "VQL Trace: ", 0))
+		scope.SetTracer(utils.NewWriteLoggerWithPrefix(os.Stderr, "VQL Trace: "))
 	}
 	for _, query := range vql_queries {
 		statements, err := vfilter.MultiParse(query)

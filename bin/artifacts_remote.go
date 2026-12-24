@@ -226,7 +226,7 @@ func callAPIWithRequest(ctx context.Context,
 		}
 
 		if response.Log != "" {
-			logger.Write([]byte(response.Log))
+			logger.Printf(nil, "%s", response.Log)
 			continue
 		}
 
@@ -265,7 +265,7 @@ func fetchFile(
 	org_id string) error {
 
 	fd, err := os.OpenFile(output,
-		os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 	if err != nil {
 		return err
 	}

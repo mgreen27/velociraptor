@@ -155,7 +155,8 @@ func (self *ACLManager) GetPolicy(
 	if pres {
 		return proto.Clone(cache.policy).(*acl_proto.ApiClientACL), nil
 	}
-	return nil, utils.NotFoundError
+	return nil, utils.Wrap(utils.NotFoundError,
+		"ACLs for user %v not found", principal)
 }
 
 // GetEffectivePolicy expands any roles in the policy object to
@@ -165,7 +166,7 @@ func (self *ACLManager) GetEffectivePolicy(
 	principal string) (*acl_proto.ApiClientACL, error) {
 
 	// The server identity is special - it means the user is an admin.
-	if principal == utils.GetSuperuserName(config_obj) {
+	if utils.IsSuperuser(config_obj, principal) {
 		return &acl_proto.ApiClientACL{SuperUser: true}, nil
 	}
 
@@ -255,7 +256,7 @@ func (self *ACLManager) CheckAccess(
 	}
 
 	// Internal calls from the server are allowed to do anything.
-	if principal == utils.GetSuperuserName(config_obj) {
+	if utils.IsSuperuser(config_obj, principal) {
 		return true, nil
 	}
 

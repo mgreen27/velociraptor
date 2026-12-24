@@ -7,13 +7,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Velocidex/yaml/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"google.golang.org/protobuf/proto"
 	actions_proto "www.velocidex.com/golang/velociraptor/actions/proto"
 	"www.velocidex.com/golang/velociraptor/constants"
 	flows_proto "www.velocidex.com/golang/velociraptor/flows/proto"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 	"www.velocidex.com/golang/velociraptor/vtesting/assert"
 
@@ -184,6 +185,8 @@ func (self *TestSuite) SetupTest() {
 
 	if self.ConfigObj == nil {
 		self.ConfigObj = self.LoadConfig()
+	} else {
+		self.ConfigObj = proto.Clone(self.ConfigObj).(*config_proto.Config)
 	}
 
 	err := datastore.SetGlobalDatastore(context.Background(),
@@ -286,7 +289,27 @@ func (self *TestSuite) TearDownTest() {
 		self.Sm.Close()
 	}
 
-	file_store.FlushFilestore(self.ConfigObj)
+	// The org services were started with self.Wg, which Sm.Close()
+	// does not wait for. Wait until they have stopped: some write
+	// to storage as they shut down (e.g. the client info snapshot),
+	// and a write after the stores are cleared below leaks into the
+	// next test.
+	if self.Wg != nil {
+		done := make(chan bool)
+		go func() {
+			self.Wg.Wait()
+			close(done)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			self.T().Fatalf("Timed out waiting for services to exit")
+		}
+	}
+
+	err := file_store.FlushFilestore(self.ConfigObj)
+	assert.NoError(self.T(), err)
 
 	// These may not be memory based in the test switched to other
 	// data stores.

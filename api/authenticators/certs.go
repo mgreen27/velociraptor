@@ -75,7 +75,6 @@ package authenticators
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -88,10 +87,6 @@ import (
 	"www.velocidex.com/golang/velociraptor/logging"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/utils"
-)
-
-var (
-	invalidCertError = errors.New("Invalid Client Certificate")
 )
 
 // Certificate based authenticator.
@@ -135,17 +130,30 @@ func (self *CertAuthenticator) getUserNameFromTLSCerts(r *http.Request) (string,
 	// We only trust certs issued by the Velociraptor CA.
 	x509_opts := x509.VerifyOptions{
 		CurrentTime: utils.GetTime().Now(),
-		Roots:       self.x509_roots,
+
+		// We currently do not allow any intermediates to be specified
+		// by the client. The Certificate must be directly issued by
+		// the Velociraptor CA
+		Intermediates: nil,
+		Roots:         self.x509_roots,
 	}
 
-	for _, cert := range r.TLS.PeerCertificates {
-		_, err := cert.Verify(x509_opts)
-		if err != nil {
-			continue
-		}
+	// PeerCertificates is a list of certificates the client
+	// presented. Only the first certificate (the leaf certificate) is
+	// validated as to the client having the relevant private key, The
+	// other certificates are intermediaries and are not validated so
+	// we ignore them.
+	if len(r.TLS.PeerCertificates) == 0 {
+		return "", utils.InvalidCertError
+	}
+
+	// We only ever look at the first certificate (The leaf)
+	cert := r.TLS.PeerCertificates[0]
+	_, err := cert.Verify(x509_opts)
+	if err == nil {
 		return cert.Subject.CommonName, nil
 	}
-	return "", invalidCertError
+	return "", utils.InvalidCertError
 }
 
 func (self *CertAuthenticator) AuthenticateUserHandler(
@@ -165,6 +173,16 @@ func (self *CertAuthenticator) AuthenticateUserHandler(
 				return
 			}
 
+			// These are not real users ever.
+			if utils.IsGatewayUser(self.config_obj, username) ||
+				utils.IsSuperuser(self.config_obj, username) {
+				http.Error(w,
+					fmt.Sprintf("authorization failed: You can not use a server certificate to log in."),
+					http.StatusUnauthorized)
+				return
+			}
+
+			remote_addr := utils.RemoteAddr(r, self.config_obj.GUI.GetForwardedProxyHeader())
 			users_manager := services.GetUserManager()
 			user_record, err := users_manager.GetUser(r.Context(), username, username)
 			if err != nil {
@@ -184,11 +202,11 @@ func (self *CertAuthenticator) AuthenticateUserHandler(
 					self.config_obj, username, "Automatic User Creation",
 					ordereddict.NewDict().
 						Set("roles", self.default_roles).
-						Set("remote", r.RemoteAddr))
+						Set("remote", remote_addr))
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.FrontendComponent)
 					logger.Error("GetUser LogAudit: Automatic User Creation %v %v",
-						username, r.RemoteAddr)
+						username, remote_addr)
 				}
 
 				// Use the super user principal to actually add the
@@ -218,12 +236,12 @@ func (self *CertAuthenticator) AuthenticateUserHandler(
 				err := services.LogAudit(r.Context(),
 					self.config_obj, user_record.Name, "Unauthorized username",
 					ordereddict.NewDict().
-						Set("remote", r.RemoteAddr).
+						Set("remote", remote_addr).
 						Set("status", http.StatusUnauthorized))
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.FrontendComponent)
 					logger.Error("CheckOrgAccess LogAudit: Unauthorized username %v %v",
-						user_record.Name, r.RemoteAddr)
+						user_record.Name, remote_addr)
 				}
 
 				http.Error(w,

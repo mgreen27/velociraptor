@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -58,10 +57,11 @@ type ParseJsonFunction struct{}
 
 func (self ParseJsonFunction) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "parse_json",
-		Doc:     "Parse a JSON string into an object.",
-		ArgType: type_map.AddType(scope, &ParseJsonFunctionArg{}),
-		Version: 2,
+		Name:     "parse_json",
+		Doc:      "Parse a JSON string into an object.",
+		ArgType:  type_map.AddType(scope, &ParseJsonFunctionArg{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
+		Version:  2,
 	}
 }
 
@@ -103,10 +103,11 @@ type ParseJsonArray struct{}
 
 func (self ParseJsonArray) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "parse_json_array",
-		Doc:     "Parse a JSON string into an array.",
-		ArgType: type_map.AddType(scope, &ParseJsonFunctionArg{}),
-		Version: 2,
+		Name:     "parse_json_array",
+		Doc:      "Parse a JSON string into an array.",
+		ArgType:  type_map.AddType(scope, &ParseJsonFunctionArg{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
+		Version:  2,
 	}
 }
 
@@ -313,10 +314,11 @@ func (self ParseJsonArrayPlugin) Call(
 
 func (self ParseJsonArrayPlugin) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.PluginInfo {
 	return &vfilter.PluginInfo{
-		Name:    "parse_json_array",
-		Doc:     "Parses events from a line oriented json file.",
-		ArgType: type_map.AddType(scope, &ParseJsonFunctionArg{}),
-		Version: 2,
+		Name:     "parse_json_array",
+		Doc:      "Parses events from a line oriented json file.",
+		ArgType:  type_map.AddType(scope, &ParseJsonFunctionArg{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
+		Version:  2,
 	}
 }
 
@@ -598,9 +600,9 @@ func (self WriteJSONPlugin) Call(
 			max_time = time.Duration(arg.MaxTime) * time.Second
 		}
 
-		open_options := os.O_RDWR | os.O_CREATE | os.O_TRUNC
+		open_options := file.TRUCATE_FILE_FLAGS
 		if arg.Append {
-			open_options = os.O_RDWR | os.O_CREATE | os.O_APPEND
+			open_options = file.APPEND_FILE_FLAGS
 		}
 
 		var writer *bufio.Writer
@@ -613,13 +615,6 @@ func (self WriteJSONPlugin) Call(
 				return
 			}
 
-			// Make sure we are allowed to write there.
-			err = file.CheckPrefix(arg.Filename)
-			if err != nil {
-				scope.Log("write_jsonl: %v", err)
-				return
-			}
-
 			underlying_file, err := accessors.GetUnderlyingAPIFilename(
 				arg.Accessor, scope, arg.Filename)
 			if err != nil {
@@ -627,7 +622,8 @@ func (self WriteJSONPlugin) Call(
 				return
 			}
 
-			file, err := os.OpenFile(underlying_file, open_options, 0700)
+			file, err := file.OpenFileForWriting(scope, underlying_file,
+				open_options, file.DEFAULT_PERMISSION)
 			if err != nil {
 				scope.Log("write_jsonl: Unable to open file %s: %s",
 					arg.Filename, err.Error())
@@ -723,6 +719,13 @@ func (self WatchJsonlPlugin) Call(
 		client_config_obj, ok := artifacts.GetConfig(scope)
 		if !ok {
 			scope.Log("watch_jsonl: unable to get config")
+			return
+		}
+
+		// Make sure we can actually read the files.
+		err = vql_subsystem.CheckAccess(scope, acls.FILESYSTEM_READ)
+		if err != nil {
+			scope.Log("watch_jsonl: %v", err)
 			return
 		}
 

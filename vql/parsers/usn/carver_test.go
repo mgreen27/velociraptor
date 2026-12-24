@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"log"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"www.velocidex.com/golang/go-ntfs/parser"
 	ntfs "www.velocidex.com/golang/go-ntfs/parser"
+	utils "www.velocidex.com/golang/velociraptor/utils"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 	"www.velocidex.com/golang/vfilter"
@@ -51,9 +51,8 @@ func putUSNRecordV2(buf []byte, offset int64, mft_id uint64, name string) int64 
 func carve(args *ordereddict.Dict) ([]vfilter.Row, string) {
 	log_buffer := &bytes.Buffer{}
 	scope := vql_subsystem.MakeScope()
-	scope.AppendVars(ordereddict.NewDict().
-		Set(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{}))
-	scope.SetLogger(log.New(log_buffer, "", 0))
+	scope.SetContext(vql_subsystem.ACL_MANAGER_VAR, acl_managers.NullACLManager{})
+	scope.SetLogger(utils.NewWriteLogger(os.Stderr))
 	defer scope.Close()
 
 	rows := []vfilter.Row{}

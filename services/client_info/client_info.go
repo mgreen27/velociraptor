@@ -149,6 +149,20 @@ func (self *ClientInfoManager) UpdateStats(
 				changed = true
 			}
 
+			// The version only changes when the client is
+			// upgraded, so this is rarely sent to the master.
+			if stats.ClientVersion != "" &&
+				(stats.ClientVersion != record.ClientVersion ||
+					stats.BuildTime != record.BuildTime ||
+					stats.BuildUrl != record.BuildUrl) {
+				self.mutation_manager.AddClientVersion(client_id,
+					stats.ClientVersion, stats.BuildTime, stats.BuildUrl)
+				record.ClientVersion = stats.ClientVersion
+				record.BuildTime = stats.BuildTime
+				record.BuildUrl = stats.BuildUrl
+				changed = true
+			}
+
 			if !changed {
 				return nil, nil
 			}
@@ -192,7 +206,11 @@ func (self *ClientInfoManager) Start(
 
 			// When we teardown write the data to storage if needed.
 			defer func() {
-				err := self.storage.SaveSnapshot(ctx, config_obj, SYNC_UPDATE)
+				// Wait here until the snapshot is fully saved.
+				timed_ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+				defer cancel()
+
+				err := self.storage.SaveSnapshot(timed_ctx, config_obj, SYNC_UPDATE)
 				if err != nil {
 					logger.Error("<red>ClientInfo Manager</>: SaveSnapshot: %v", err)
 				}
@@ -332,6 +350,16 @@ func (self *ClientInfoManager) ProcessInFlightNotifications(
 				client_info.InFlightFlows = nil
 				return client_info, nil
 			})
+	}
+
+	// GetClientTasks() already marked these flows in flight on this
+	// node before announcing them. Applying our own announcement
+	// again would add the flows back if they have completed since,
+	// and they would stay in flight. Rows from older nodes carry no
+	// From, so apply those as before.
+	from, pres := row.GetInt64("From")
+	if pres && from == self.uuid {
+		return nil
 	}
 
 	in_flight, _ := row.GetStrings("InFlight")
@@ -546,6 +574,37 @@ func (self *ClientInfoManager) ProcessPing(
 		}
 	}
 
+	client_versions, pres := getDict(mutation, "ClientVersion")
+	if pres {
+		for _, client_id := range client_versions.Keys() {
+			value, pres := getDict(client_versions, client_id)
+			if !pres {
+				continue
+			}
+			version, _ := value.GetString("ClientVersion")
+			build_time, _ := value.GetString("BuildTime")
+			build_url, _ := value.GetString("BuildUrl")
+
+			err := self.storage.Modify(ctx, self.config_obj, client_id,
+				func(client_info *services.ClientInfo) (*services.ClientInfo, error) {
+					// The master may not know a newly enrolled
+					// client yet. Skip it rather than dropping the
+					// rest of the mutation.
+					if client_info == nil {
+						return nil, nil
+					}
+
+					client_info.ClientVersion = version
+					client_info.BuildTime = build_time
+					client_info.BuildUrl = build_url
+					return client_info, nil
+				})
+			if err != nil {
+				return err
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -570,8 +629,15 @@ func (self *ClientInfoManager) Get(
 	notifier, err := services.GetNotifier(self.config_obj)
 	if err == nil {
 		if notifier.IsClientDirectlyConnected(client_id) {
-			record.Ping = uint64(utils.GetTime().Now().UnixNano() / 1000)
-			err := self.storage.SetRecord(self.config_obj, record)
+			err := self.storage.Modify(ctx, self.config_obj, client_id,
+				func(client_info *services.ClientInfo) (*services.ClientInfo, error) {
+					if client_info != nil {
+						return nil, nil
+					}
+
+					client_info.Ping = uint64(utils.GetTime().Now().UnixNano() / 1000)
+					return client_info, nil
+				})
 			if err != nil {
 				return nil, err
 			}

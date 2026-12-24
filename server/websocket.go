@@ -102,12 +102,19 @@ func ws_receive_client_messages(
 
 	// Start a ping loop to refresh connections
 	go func() {
+		defer ws.Close()
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-utils.GetTime().After(http_comms.PingWait(config_obj)):
-				send_ping(ws, config_obj)
+				// If we can not send the ping, tear the whole thing
+				// down and try again.
+				err = send_ping(ws, config_obj)
+				if err != nil {
+					return
+				}
 			}
 		}
 	}()
@@ -301,12 +308,7 @@ func ws_send_client_messages(
 		// check should be very quick since it is just a lookup in the
 		// client info manager's LRU.
 		source := message_info.Source
-		client_info_manager, err := services.GetClientInfoManager(org_config_obj)
-		if err != nil {
-			return send_error(ws, err, http.StatusServiceUnavailable)
-		}
-
-		_, err = client_info_manager.Get(ctx, source)
+		_, err = services.GetClientInfoItem(ctx, org_config_obj, source, services.CheckForPresence)
 		if err != nil {
 			journal, err := services.GetJournal(org_config_obj)
 			if err != nil {
@@ -362,7 +364,7 @@ func ws_send_client_messages(
 			defer ws.Close()
 
 			for {
-				deadline := utils.Now().Add(http_comms.PongPeriod(config_obj))
+				deadline := utils.Now().Add(http_comms.PongPeriod(org_config_obj))
 				_, _, err = ws.NextReaderWithDeadline(deadline)
 				if err != nil {
 					return

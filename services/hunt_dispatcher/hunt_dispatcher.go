@@ -41,6 +41,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/paths/artifacts"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/services/debug"
+	"www.velocidex.com/golang/velociraptor/services/hunt_manager"
 	"www.velocidex.com/golang/velociraptor/services/journal"
 	"www.velocidex.com/golang/velociraptor/utils"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
@@ -325,6 +326,14 @@ func (self *HuntDispatcher) CreateHunt(
 		return nil, errors.New("Hunt expiry is in the past!")
 	}
 
+	// Reject a condition the hunt manager can not evaluate cheaply
+	// or at all, such as an invalid regular expression or a metadata
+	// key that is not indexed.
+	_, err := hunt_manager.ValidateHuntCondition(config_obj, hunt.Condition)
+	if err != nil {
+		return nil, err
+	}
+
 	// Set the artifacts information in the hunt object itself.
 	hunt.Artifacts = hunt.StartRequest.Artifacts
 	hunt.ArtifactSources = []string{}
@@ -387,6 +396,12 @@ func (self *HuntDispatcher) CreateHunt(
 	if err != nil {
 		return nil, fmt.Errorf(
 			"While writing hunt %v: %w", hunt.HuntId, err)
+	}
+
+	_, err = self.Store.FlushIndex(ctx)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"While flushing hunt index for %v: %w", hunt.HuntId, err)
 	}
 
 	row := ordereddict.NewDict().
@@ -466,7 +481,11 @@ func (self *HuntDispatcher) StartRefresh(
 				json.MustMarshalString(stats), err)
 
 			// Flush the index immediately
-			self.Store.FlushIndex(ctx)
+			_, err = self.Store.FlushIndex(ctx)
+			if err != nil {
+				return
+			}
+
 		}
 
 		refresh := HuntDispatcherRefresh(config_obj)

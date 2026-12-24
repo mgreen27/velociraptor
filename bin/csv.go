@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"os"
 
 	"github.com/Velocidex/ordereddict"
@@ -9,7 +8,6 @@ import (
 	"www.velocidex.com/golang/velociraptor/reporting"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/startup"
-	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 	"www.velocidex.com/golang/vfilter"
 )
@@ -44,11 +42,9 @@ func doCSV() error {
 	logger := &LogWriter{config_obj: config_obj}
 	builder := services.ScopeBuilder{
 		Config:     config_obj,
-		ACLManager: acl_managers.NullACLManager{},
-		Logger:     log.New(logger, "", 0),
+		ACLManager: acl_managers.NewRoleACLManager(config_obj, "administrator"),
+		Logger:     logger,
 		Env: ordereddict.NewDict().
-			Set(vql_subsystem.ACL_MANAGER_VAR,
-				acl_managers.NewRoleACLManager(config_obj, "administrator")).
 			Set("Files", *csv_cmd_files),
 	}
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/acls"
+	"www.velocidex.com/golang/velociraptor/json"
 	"www.velocidex.com/golang/velociraptor/logging"
 	"www.velocidex.com/golang/velociraptor/services"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
@@ -66,7 +67,7 @@ func (self OrgCreateFunction) Call(
 		scope.Log("org_create: %s", err)
 		return vfilter.Null{}
 	} else if org_record != nil {
-		principal := vql_subsystem.GetPrincipal(scope)
+		principal := vql_subsystem.GetOriginalPrincipal(scope)
 		err := services.LogAudit(ctx,
 			config_obj, principal, "org_create",
 			ordereddict.NewDict().
@@ -80,7 +81,7 @@ func (self OrgCreateFunction) Call(
 		}
 	}
 
-	return org_record
+	return json.ConvertProtoToOrderedDict(org_record)
 }
 
 func (self OrgCreateFunction) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {

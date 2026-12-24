@@ -67,6 +67,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/uploads"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 )
 
@@ -139,6 +140,8 @@ func vfsFileDownloadHandler(
 ) http.Handler {
 	return api_utils.HandlerFunc(nil,
 		func(w http.ResponseWriter, r *http.Request) {
+			defer utils.CheckForPanic("vfsFileDownloadHandler")
+
 			request := vfsFileDownloadRequest{}
 			decoder := schema.NewDecoder()
 			decoder.IgnoreUnknownKeys(true)
@@ -241,7 +244,7 @@ func vfsFileDownloadHandler(
 			var reader_at = utils.MakeReaderAtter(file)
 			var total_size int
 
-			index, err := getIndex(org_config_obj, path_spec)
+			index, err := getIndex(org_config_obj, path_spec, principal)
 
 			// If the file is sparse, we use the sparse reader.
 			if err == nil && request.Padding && len(index.Ranges) > 0 {
@@ -296,14 +299,13 @@ func vfsFileDownloadHandler(
 			length_sent := 0
 			headers_sent := false
 
-			// Only allow limited size buffers to be requested by the user.
-			var buf []byte
-			if request.Length == 0 || request.Length >= BUFSIZE {
+			// Only allow limited size buffers to be requested by the
+			// user. If the buffer is smaller than the pool allocate
+			// on the heap but otherwise use the pool.
+			buf, err := allocs.MakeByteSlice(int(request.Length), BUFSIZE)
+			if err != nil || request.Length == 0 {
 				buf = pool.Get().([]byte)
 				defer pool.Put(buf)
-
-			} else {
-				buf = make([]byte, request.Length)
 			}
 
 			for {
@@ -384,7 +386,7 @@ func checkUserFilestoreAllowed(
 		return utils.PermissionDenied
 	}
 
-	err = file_store_accessor.IsFileAccessible(path_spec)
+	err = file_store_accessor.IsFileAccessible(path_spec, principal)
 	if err != nil {
 		return utils.NotFoundError
 	}
@@ -591,6 +593,8 @@ func downloadFileStore(
 	prefix []string) http.Handler {
 	return api_utils.HandlerFunc(nil,
 		func(w http.ResponseWriter, r *http.Request) {
+			defer utils.CheckForPanic("downloadFileStore")
+
 			components := utils.SplitComponents(r.URL.Path)
 
 			// make sure the prefix is correct
@@ -610,7 +614,7 @@ func downloadFileStore(
 				return
 			}
 
-			config_obj, err = org_manager.GetOrgConfig(org_id)
+			org_config_obj, err := org_manager.GetOrgConfig(org_id)
 			if err != nil {
 				returnError(config_obj, w, 404, err)
 				return
@@ -625,27 +629,27 @@ func downloadFileStore(
 			users := services.GetUserManager()
 			user_record, err := users.GetUserFromHTTPContext(r.Context())
 			if err != nil {
-				returnError(config_obj, w, 404, err)
+				returnError(org_config_obj, w, 404, err)
 				return
 			}
 
 			principal := user_record.Name
-			err = checkUserFilestoreAllowed(config_obj, principal, path_spec)
+			err = checkUserFilestoreAllowed(org_config_obj, principal, path_spec)
 			if err != nil {
 				returnError(config_obj, w, 404, err)
 				return
 			}
 
 			file_store_factory, err := getFileStore(r.Context(),
-				config_obj, principal)
+				org_config_obj, principal)
 			if err != nil {
-				returnError(config_obj, w, 500, err)
+				returnError(org_config_obj, w, 500, err)
 				return
 			}
 
 			fd, err := file_store_factory.ReadFile(path_spec)
 			if err != nil {
-				returnError(config_obj, w, 404, err)
+				returnError(org_config_obj, w, 404, err)
 				return
 			}
 
@@ -654,7 +658,7 @@ func downloadFileStore(
 
 			// Read the first buffer for mime detection.
 			n, err := fd.Read(buf)
-			if err != nil {
+			if err != nil && err != io.EOF {
 				returnError(config_obj, w, 404, err)
 				return
 			}
@@ -714,6 +718,8 @@ func downloadTable(
 ) http.Handler {
 	return api_utils.HandlerFunc(nil,
 		func(w http.ResponseWriter, r *http.Request) {
+			defer utils.CheckForPanic("downloadTable")
+
 			request := &api_proto.GetTableRequest{}
 			decoder := schema.NewDecoder()
 			decoder.IgnoreUnknownKeys(true)
@@ -758,7 +764,7 @@ func downloadTable(
 
 			download_name := request.DownloadFilename
 			if download_name == "" {
-				download_name = strings.Replace(log_path.Base(), "\"", "", -1)
+				download_name = strings.ReplaceAll(log_path.Base(), "\"", "")
 			}
 
 			err = checkUserReadPermission(org_config_obj, principal)
@@ -766,6 +772,8 @@ func downloadTable(
 				returnError(config_obj, w, 403, err)
 				return
 			}
+
+			remote_addr := utils.RemoteAddr(r, config_obj.GUI.GetForwardedProxyHeader())
 
 			opts := json.GetJsonOptsForTimezone(request.Timezone)
 			switch request.DownloadFormat {
@@ -784,7 +792,7 @@ func downloadTable(
 					org_config_obj, principal, "DownloadTable",
 					ordereddict.NewDict().
 						Set("request", request).
-						Set("remote", r.RemoteAddr))
+						Set("remote", remote_addr))
 				if err != nil {
 					logger := logging.GetLogger(
 						org_config_obj, &logging.FrontendComponent)
@@ -819,7 +827,7 @@ func downloadTable(
 					org_config_obj, principal, "DownloadTable",
 					ordereddict.NewDict().
 						Set("request", request).
-						Set("remote", r.RemoteAddr))
+						Set("remote", remote_addr))
 				if err != nil {
 					logger := logging.GetLogger(org_config_obj, &logging.FrontendComponent)
 					logger.Error("<red>DownloadTable</> %v %v", principal, request)
@@ -850,11 +858,6 @@ func (self *ApiServer) vfsGetBuffer(
 	length uint32, padding bool, principal string) (
 	*api_proto.VFSFileBuffer, error) {
 
-	err := file_store_accessor.IsFileAccessible(vfs_path)
-	if err != nil {
-		return nil, err
-	}
-
 	file_store_factory, err := getFileStore(ctx, config_obj, principal)
 	if err != nil {
 		return nil, err
@@ -868,12 +871,16 @@ func (self *ApiServer) vfsGetBuffer(
 
 	var reader_at = utils.MakeReaderAtter(file)
 
+	buf, err := allocs.MakeByteSlice(int(length), constants.MAX_MEMORY_MEDIUM)
+	if err != nil {
+		return nil, err
+	}
 	result := &api_proto.VFSFileBuffer{
-		Data: make([]byte, length),
+		Data: buf,
 	}
 
 	// Try to get the index if it is there.
-	index, err := getIndex(config_obj, vfs_path)
+	index, err := getIndex(config_obj, vfs_path, principal)
 
 	// If the file is sparse, we use the sparse reader.
 	if err == nil && padding && len(index.Ranges) > 0 {
@@ -896,11 +903,13 @@ func (self *ApiServer) vfsGetBuffer(
 	return result, nil
 }
 
-func getIndex(config_obj *config_proto.Config,
-	vfs_path api.FSPathSpec) (*actions_proto.Index, error) {
+func getIndex(
+	config_obj *config_proto.Config,
+	vfs_path api.FSPathSpec,
+	principal string) (*actions_proto.Index, error) {
 	index := &actions_proto.Index{}
 
-	err := file_store_accessor.IsFileAccessible(vfs_path)
+	err := file_store_accessor.IsFileAccessible(vfs_path, principal)
 	if err != nil {
 		return nil, err
 	}
@@ -1021,11 +1030,11 @@ func streamZipFile(
 
 	for {
 		n, err := file.Read(buf)
-		if n == 0 || err == io.EOF {
+		if n == 0 {
 			break
 		}
 
-		if err != nil {
+		if err != nil && err != io.EOF {
 			return err
 		}
 
@@ -1064,12 +1073,10 @@ func getFileStore(
 
 	call_ctx := metadata.NewOutgoingContext(ctx, md)
 
-	api_client := grpc_client.NewDirectConnectionClient()
-
 	return remote.NewRemoteFileStore(
 		call_ctx, config_obj, remote.RemoteFileStoreOptions{
 			Factory: func() (api_proto.APIClient, func() error, error) {
-				return api_client.GetAPIClientForOrgRedirect(
+				return grpc_client.Factory.GetAPIClientForOrgRedirect(
 					ctx, config_obj)
 			},
 		})

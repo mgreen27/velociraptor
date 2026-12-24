@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Velocidex/yaml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -24,6 +23,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/third_party/zip"
 	"www.velocidex.com/golang/velociraptor/utils"
 	"www.velocidex.com/golang/velociraptor/utils/tempfile"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 )
 
 var (
@@ -43,7 +43,10 @@ type CollectorTestSuite struct {
 	config_file string
 	config_obj  *config_proto.Config
 
-	OS_TYPE string
+	// The OS argument to Server.Utils.CreateCollector, and the tool
+	// it builds the collector from.
+	OS_TYPE   string
+	TOOL_NAME string
 }
 
 func (self *CollectorTestSuite) SetupSuite() {
@@ -85,8 +88,8 @@ func (self *CollectorTestSuite) findAndPrepareBinary() {
 	self.binary = dest_file
 
 	self.config_file = filepath.Join(self.tmpdir, "server.config.yaml")
-	fd, err := os.OpenFile(
-		self.config_file, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0700)
+	fd, err := os.OpenFile(self.config_file,
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 	assert.NoError(t, err)
 
 	self.config_obj, err = new(config.Loader).
@@ -107,10 +110,18 @@ func (self *CollectorTestSuite) findAndPrepareBinary() {
 
 	// Record the OS Type we are running on.
 	self.OS_TYPE = "Linux"
+	self.TOOL_NAME = "VelociraptorLinux"
 	if runtime.GOOS == "windows" {
 		self.OS_TYPE = "Windows"
+		self.TOOL_NAME = "VelociraptorWindows"
 	} else if runtime.GOOS == "darwin" {
-		self.OS_TYPE = "Darwin"
+		// CreateCollector has no "Darwin": macOS collectors are built
+		// from the generic collector.
+		self.OS_TYPE = "MacOS"
+		if runtime.GOARCH == "arm64" {
+			self.OS_TYPE = "MacOSArm"
+		}
+		self.TOOL_NAME = "VelociraptorCollector"
 	}
 }
 
@@ -188,7 +199,7 @@ func (self *CollectorTestSuite) uploadToolDefinitions() {
 
 	// Upload the real binary for the architecture we are running on.
 	cmd := exec.Command(self.binary, "--config", self.config_file,
-		"tools", "upload", "--name", "Velociraptor"+self.OS_TYPE,
+		"tools", "upload", "--name", self.TOOL_NAME,
 		"--tool_version", constants.VERSION,
 		self.binary)
 	out, err := cmd.CombinedOutput()
@@ -228,7 +239,7 @@ func (self *CollectorTestSuite) TestCollectorPlain() {
 	data_file_name := filepath.Join(self.tmpdir, "test.yar")
 	{
 		fd, err := os.OpenFile(data_file_name,
-			os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+			utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 		assert.NoError(t, err)
 		fd.Write([]byte("Hello world"))
 		fd.Close()
@@ -280,8 +291,8 @@ func (self *CollectorTestSuite) TestCollectorPlain() {
 			rc, err := f.Open()
 			assert.NoError(t, err)
 
-			out_fd, err := os.OpenFile(
-				output_executable, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0700)
+			out_fd, err := os.OpenFile(output_executable,
+				utils.TRUCATE_FILE_FLAGS, utils.EXECUTABLE_PERMISSION)
 			assert.NoError(t, err)
 
 			n, err := io.Copy(out_fd, rc)
@@ -406,8 +417,8 @@ func (self *CollectorTestSuite) TestCollectorEncrypted() {
 			rc, err := f.Open()
 			assert.NoError(t, err)
 
-			out_fd, err := os.OpenFile(
-				output_executable, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0700)
+			out_fd, err := os.OpenFile(output_executable,
+				utils.TRUCATE_FILE_FLAGS, utils.EXECUTABLE_PERMISSION)
 			assert.NoError(t, err)
 
 			n, err := io.Copy(out_fd, rc)

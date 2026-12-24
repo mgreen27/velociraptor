@@ -26,6 +26,7 @@ var (
 	EmbeddedConfigError = errors.New("EmbeddedConfigError")
 	MemoryError         = errors.New("MemoryError")
 	UnknownError        = errors.New("UnknownError")
+	InvalidCertError    = errors.New("Invalid Client Certificate")
 
 	// Not a real error, used to skip operations.
 	SkipError = errors.New("Skip")
@@ -73,4 +74,13 @@ func Errf(e error) interface{} {
 
 func IsNotFound(err error) bool {
 	return errors.Is(err, os.ErrNotExist)
+}
+
+// Turns a NotFoundError into nil - to be used when it is acceptable
+// to encounter it.
+func NotFoundIsOK(err error) error {
+	if errors.Is(err, NotFoundError) {
+		return nil
+	}
+	return err
 }

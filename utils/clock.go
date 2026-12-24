@@ -95,7 +95,6 @@ func (self *MockClock) After(d time.Duration) <-chan time.Time {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 
-	//self.mockNow = self.mockNow.Add(d)
 	res := make(chan time.Time)
 	close(res)
 	return res
@@ -105,6 +104,8 @@ func (self *MockClock) Sleep(d time.Duration) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 
+	// Add a real sleep because otherwise we will be racing too fast.
+	time.Sleep(d)
 	self.mockNow = self.mockNow.Add(d)
 }
 

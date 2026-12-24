@@ -173,6 +173,12 @@ func (self *ResultSetWriterImpl) WriteCompressedJSONL(
 		return utils.MemoryError
 	}
 
+	// This is not reasonable - just reject it.
+	if byte_offset > constants.MAX_FILE_SIZE ||
+		uncompressed_size > constants.MAX_MEMORY_LARGE {
+		return utils.MemoryError
+	}
+
 	// Sync the index with the current buffers.
 	self.Flush()
 
@@ -577,7 +583,7 @@ func (self NullReader) Close() error {
 }
 
 func (self NullReader) Stat() (api.FileInfo, error) {
-	return nil, errors.New("Not found")
+	return nil, utils.Wrap(utils.NotFoundError, "Not found")
 }
 
 func (self ResultSetFactory) DeleteResultSet(

@@ -83,6 +83,15 @@ func (self *BasicAuthenticator) AuthenticateUserHandler(
 				return
 			}
 
+			// These are not real users ever.
+			if utils.IsGatewayUser(self.config_obj, username) ||
+				utils.IsSuperuser(self.config_obj, username) {
+				http.Error(w, "Not authorized", http.StatusUnauthorized)
+				return
+			}
+
+			remote_addr := utils.RemoteAddr(r, self.config_obj.GUI.GetForwardedProxyHeader())
+
 			// Get the full user record with hashes so we can
 			// verify it below.
 			users_manager := services.GetUserManager()
@@ -92,11 +101,11 @@ func (self *BasicAuthenticator) AuthenticateUserHandler(
 				err := services.LogAudit(r.Context(),
 					self.config_obj, username, "Unknown username",
 					ordereddict.NewDict().
-						Set("remote", r.RemoteAddr).
+						Set("remote", remote_addr).
 						Set("status", http.StatusUnauthorized))
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.FrontendComponent)
-					logger.Error("Unknown username %v %v", username, r.RemoteAddr)
+					logger.Error("Unknown username %v %v", username, remote_addr)
 				}
 				http.Error(w, "authorization failed", http.StatusUnauthorized)
 				return
@@ -108,13 +117,13 @@ func (self *BasicAuthenticator) AuthenticateUserHandler(
 				err := services.LogAudit(r.Context(),
 					self.config_obj, user_record.Name, "Invalid password",
 					ordereddict.NewDict().
-						Set("remote", r.RemoteAddr).
+						Set("remote", remote_addr).
 						Set("status", http.StatusUnauthorized))
 
 				// If we cant emit an audit log, log to regular logging.
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.FrontendComponent)
-					logger.Error("Invalid Password %v %v", user_record.Name, r.RemoteAddr)
+					logger.Error("Invalid Password %v %v", user_record.Name, remote_addr)
 				}
 
 				http.Error(w, "authorization failed", http.StatusUnauthorized)
@@ -128,12 +137,12 @@ func (self *BasicAuthenticator) AuthenticateUserHandler(
 					self.config_obj, user_record.Name, "User Unauthorized for Org",
 					ordereddict.NewDict().
 						Set("err", err.Error()).
-						Set("remote", r.RemoteAddr).
+						Set("remote", remote_addr).
 						Set("status", http.StatusUnauthorized))
 				if err1 != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.FrontendComponent)
 					logger.Error("CheckOrgAccess LogAudit: User Unauthorized for Org %v %v",
-						user_record.Name, r.RemoteAddr)
+						user_record.Name, remote_addr)
 				}
 
 				// Return status forbidden because we don't want the user
@@ -142,17 +151,17 @@ func (self *BasicAuthenticator) AuthenticateUserHandler(
 				return
 			}
 
-			// Must use json encoding because grpc can not handle
+			// Must use quote encoding because grpc can not handle
 			// binary data in metadata.
 			ctx := context.WithValue(
 				r.Context(),
 				constants.GRPC_USER_CONTEXT,
-				string(user_record.Name))
+				utils.Quote(user_record.Name))
 
 			_ = users_manager.SetUserStats(r.Context(), self.config_obj, username,
 				&api_proto.UserStats{
 					LastActiveTime: utils.GetTime().Now().Unix(),
-					LastIpAddress:  r.RemoteAddr,
+					LastIpAddress:  remote_addr,
 				})
 
 			// Need to call logging after auth so it can access

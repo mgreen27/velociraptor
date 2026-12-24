@@ -74,16 +74,15 @@ func (self *HuntStorageManagerImpl) _FlushIndex(ctx context.Context) (int, error
 			now.Sub(start), services.GetOrgName(self.config_obj), len(hunt_ids))
 	}()
 
-	// Result set does not exist - recreate it
+	// Build the new index in staging files and move it atomically into place.
 	hunt_path_manager := paths.NewHuntPathManager("")
 	file_store_factory := file_store.GetFileStore(self.config_obj)
-	rs_writer, err := result_sets.NewResultSetWriter(file_store_factory,
+	rs_writer, err := result_sets.NewAtomicResultSetWriter(file_store_factory,
 		hunt_path_manager.HuntIndex(), json.DefaultEncOpts(),
 
 		// We need the index to be written immediately so it is
 		// visible in the GUI.
-		utils.SyncCompleter,
-		result_sets.TruncateMode)
+		utils.SyncCompleter)
 	if err != nil {
 		return 0, err
 	}
@@ -131,11 +130,15 @@ func (self *HuntStorageManagerImpl) _FlushIndex(ctx context.Context) (int, error
 			hunt_record.Expires,
 			hunt_record.Creator,
 			base64.StdEncoding.EncodeToString(hunt_record.serialized))
-		rs_writer.WriteJSONL([]byte(jsonl), 1)
+		err = rs_writer.WriteJSONL([]byte(jsonl), 1)
+		if err != nil {
+			return 0, err
+		}
 		count++
 	}
 
 	self.dirty = false
+	self.index_stale = false
 
 	return count, nil
 }

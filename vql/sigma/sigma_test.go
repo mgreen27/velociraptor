@@ -5,16 +5,18 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"log"
-	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Velocidex/ordereddict"
 	"github.com/stretchr/testify/suite"
 	"www.velocidex.com/golang/velociraptor/json"
+	"www.velocidex.com/golang/velociraptor/utils"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
+	"www.velocidex.com/golang/velociraptor/vtesting"
 	"www.velocidex.com/golang/velociraptor/vtesting/assert"
 	"www.velocidex.com/golang/velociraptor/vtesting/goldie"
 	"www.velocidex.com/golang/vfilter"
@@ -673,6 +675,436 @@ detection:
 							Set("Baz", "Hello world"))),
 			},
 		},
+		{
+			description: "Wildcard in selection",
+			rule: `
+title: Wildcard in selection
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    PipeName: '\Posh*'
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// Should match
+				ordereddict.NewDict().Set("PipeName", `\PoshAB12CD`),
+				// Should not match
+				ordereddict.NewDict().Set("PipeName", `\Pipe\Posh`),
+			},
+		},
+		{
+			description: "Wildcard in filter",
+			rule: `
+title: Wildcard in filter
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    DestPort: 135
+  filter:
+    Application|startswith: '\device\harddiskvolume?\Windows\'
+  condition: selection and not filter
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// Should match
+				ordereddict.NewDict().Set("DestPort", 135).
+					Set("Application", `\device\harddiskvolume2\Users\x\evil.exe`),
+				// Should be excluded by the filter
+				ordereddict.NewDict().Set("DestPort", 135).
+					Set("Application", `\device\harddiskvolume2\windows\system32\certsrv.exe`),
+			},
+		},
+		{
+			description: "fieldref compares two fields of the event",
+			rule: `
+title: Fieldref
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|fieldref: Bar
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// Matches, case insensitive like all string comparisons.
+				ordereddict.NewDict().Set("Foo", "abc").Set("Bar", "ABC").Set("Row", 1),
+				// Different values.
+				ordereddict.NewDict().Set("Foo", "abc").Set("Bar", "abd").Set("Row", 2),
+				// The referenced field is missing.
+				ordereddict.NewDict().Set("Foo", "abc").Set("Row", 3),
+				// The field is missing.
+				ordereddict.NewDict().Set("Bar", "abc").Set("Row", 4),
+				// Both are missing or null.
+				ordereddict.NewDict().Set("Foo", nil).Set("Bar", nil).Set("Row", 5),
+				// Numbers.
+				ordereddict.NewDict().Set("Foo", 5).Set("Bar", 5).Set("Row", 6),
+				ordereddict.NewDict().Set("Foo", 5).Set("Bar", 6).Set("Row", 7),
+				// A wildcard of the referenced value is not interpreted.
+				ordereddict.NewDict().Set("Foo", "abc").Set("Bar", "a*c").Set("Row", 8),
+				ordereddict.NewDict().Set("Foo", "a*c").Set("Bar", "a*c").Set("Row", 9),
+				ordereddict.NewDict().Set("Foo", "abc").Set("Bar", "a?c").Set("Row", 10),
+				// Backslashes are literal.
+				ordereddict.NewDict().Set("Foo", "C:\\Windows\\*").Set("Bar", "C:\\Windows\\*").Set("Row", 11),
+				ordereddict.NewDict().Set("Foo", "C:\\Windows\\a").Set("Bar", "C:\\Windows\\*").Set("Row", 12),
+			},
+		},
+		{
+			description: "fieldref with a nested field and the default mapping",
+			rule: `
+title: Fieldref nested
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo.Name|fieldref: Bar.Name
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().
+					Set("Foo", ordereddict.NewDict().Set("Name", "x")).
+					Set("Bar", ordereddict.NewDict().Set("Name", "x")),
+				ordereddict.NewDict().
+					Set("Foo", ordereddict.NewDict().Set("Name", "x")).
+					Set("Bar", ordereddict.NewDict().Set("Name", "y")),
+			},
+		},
+		{
+			description: "fieldref with a field mapping",
+			rule: `
+title: Fieldref mapping
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    SubjectUser|fieldref: TargetUser
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict().
+				Set("SubjectUser", "x=>x.EventData.SubjectUserName").
+				Set("TargetUser", "x=>x.EventData.TargetUserName"),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("EventData", ordereddict.NewDict().
+					Set("SubjectUserName", "bob").Set("TargetUserName", "BOB")),
+				ordereddict.NewDict().Set("EventData", ordereddict.NewDict().
+					Set("SubjectUserName", "bob").Set("TargetUserName", "alice")),
+			},
+		},
+		{
+			description: "fieldref with contains, startswith, endswith and all",
+			rule: `
+title: Fieldref string comparisons
+logsource:
+  product: windows
+  service: application
+
+detection:
+  contains:
+    Path|fieldref|contains: Name
+  startswith:
+    Path|fieldref|startswith: Dir
+  endswith:
+    Path|fieldref|endswith: Name
+  all_refs:
+    Path|fieldref|contains|all:
+      - Name
+      - Dir
+  condition: contains or startswith or endswith or all_refs
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// contains, startswith and endswith, all
+				ordereddict.NewDict().Set("Path", "C:\\Dir\\Name").Set("Name", "name").Set("Dir", "c:\\dir").Set("Row", 1),
+				// contains only
+				ordereddict.NewDict().Set("Path", "x_Name_y").Set("Name", "Name").Set("Dir", "other").Set("Row", 2),
+				// startswith only
+				ordereddict.NewDict().Set("Path", "Dir_x").Set("Name", "other").Set("Dir", "Dir").Set("Row", 3),
+				// nothing
+				ordereddict.NewDict().Set("Path", "abc").Set("Name", "xyz").Set("Dir", "xyz").Set("Row", 4),
+				// The referenced values are literals
+				ordereddict.NewDict().Set("Path", "abc").Set("Name", "*").Set("Dir", "?").Set("Row", 5),
+			},
+		},
+		{
+			description: "fieldref with a numeric comparison",
+			rule: `
+title: Fieldref numeric
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|fieldref|gt: Bar
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", 10).Set("Bar", 9),
+				ordereddict.NewDict().Set("Foo", 9).Set("Bar", 10),
+				ordereddict.NewDict().Set("Foo", 10).Set("Bar", 10),
+			},
+		},
+		{
+			description: "fieldref with an unsupported modifier",
+			rule: `
+title: Fieldref unsupported
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|fieldref|re: Bar
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", "a").Set("Bar", "a"),
+			},
+			log_regex: "modifier re can not be combined with fieldref",
+		},
+		{
+			description: "cased modifier enforces case-sensitive matching",
+			rule: `
+title: Cased Modifier
+logsource:
+  product: windows
+  service: application
+
+detection:
+  exact:
+    User|cased: Admin
+  cmd:
+    CommandLine|contains|cased: -Enc
+  prefix:
+    Path|startswith|cased: /Tmp/Run*
+  condition: exact and cmd and prefix
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// Matches all three with exact casing.
+				ordereddict.NewDict().Set("User", "Admin").Set("CommandLine", "pwsh -Enc AAA").Set("Path", "/Tmp/Runner").Set("Row", 1),
+				// Wrong case on User.
+				ordereddict.NewDict().Set("User", "admin").Set("CommandLine", "pwsh -Enc AAA").Set("Path", "/Tmp/Runner").Set("Row", 2),
+				// Wrong case on CommandLine flag.
+				ordereddict.NewDict().Set("User", "Admin").Set("CommandLine", "pwsh -enc AAA").Set("Path", "/Tmp/Runner").Set("Row", 3),
+				// Wrong case on Path prefix wildcard.
+				ordereddict.NewDict().Set("User", "Admin").Set("CommandLine", "pwsh -Enc AAA").Set("Path", "/tmp/runner").Set("Row", 4),
+			},
+		},
+		{
+			description: "fieldref with cased modifier",
+			rule: `
+title: Fieldref Cased
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|fieldref|cased: Bar
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", "Admin").Set("Bar", "Admin").Set("Row", 1),
+				ordereddict.NewDict().Set("Foo", "Admin").Set("Bar", "admin").Set("Row", 2),
+			},
+		},
+		{
+			description: "cased with an unsupported modifier",
+			rule: `
+title: Cased unsupported
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|re|cased: "^a$"
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", "a"),
+			},
+			log_regex: "modifier re can not be combined with cased",
+		},
+		{
+			description: "neq modifier matches fields that differ from every value",
+			rule: `
+title: Neq Modifier
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    User|neq:
+      - SYSTEM
+      - LOCAL SERVICE
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// Equal to the first value.
+				ordereddict.NewDict().Set("User", "SYSTEM").Set("Row", 1),
+				// Differs from both values.
+				ordereddict.NewDict().Set("User", "alice").Set("Row", 2),
+				// Equal to the second value, case insensitively.
+				ordereddict.NewDict().Set("User", "local service").Set("Row", 3),
+				// The field is missing.
+				ordereddict.NewDict().Set("Row", 4),
+			},
+		},
+		{
+			description: "fieldref with neq modifier",
+			rule: `
+title: Fieldref Neq
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|fieldref|neq: Bar
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", "a").Set("Bar", "a").Set("Row", 1),
+				ordereddict.NewDict().Set("Foo", "a").Set("Bar", "b").Set("Row", 2),
+			},
+		},
+		{
+			description: "exists modifier checks field presence and absence",
+			rule: `
+title: Exists Modifier
+logsource:
+  product: windows
+  service: application
+
+detection:
+  has_cmd:
+    CommandLine|exists: true
+  no_parent:
+    ParentImage|exists: false
+  has_nested:
+    Meta.Tag|exists: true
+  condition: has_cmd and no_parent and has_nested
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				// Matches: CommandLine is present (even empty), ParentImage is absent, Meta.Tag is present.
+				ordereddict.NewDict().
+					Set("CommandLine", "").
+					Set("Meta", ordereddict.NewDict().Set("Tag", 0)).
+					Set("Row", 1),
+				// Matches: CommandLine is present, ParentImage is null (absent), Meta.Tag is false (present).
+				ordereddict.NewDict().
+					Set("CommandLine", "whoami").
+					Set("ParentImage", nil).
+					Set("Meta", ordereddict.NewDict().Set("Tag", false)).
+					Set("Row", 2),
+				// Fails: ParentImage exists (even empty string).
+				ordereddict.NewDict().
+					Set("CommandLine", "whoami").
+					Set("ParentImage", "").
+					Set("Meta", ordereddict.NewDict().Set("Tag", "x")).
+					Set("Row", 3),
+				// Fails: CommandLine is missing.
+				ordereddict.NewDict().
+					Set("Meta", ordereddict.NewDict().Set("Tag", "x")).
+					Set("Row", 4),
+				// Fails: Meta.Tag is missing.
+				ordereddict.NewDict().
+					Set("CommandLine", "whoami").
+					Set("Meta", ordereddict.NewDict()).
+					Set("Row", 5),
+			},
+		},
+		{
+			description: "exists modifier with field mapping",
+			rule: `
+title: Exists With Mapping
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    ParentImage|exists: false
+    CommandLine|exists: true
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict().
+				Set("ParentImage", "x=>x.EventData.ParentImage").
+				Set("CommandLine", "x=>x.EventData.CommandLine"),
+			rows: []*ordereddict.Dict{
+				// Matches: CommandLine present (empty), ParentImage missing.
+				ordereddict.NewDict().Set("EventData", ordereddict.NewDict().
+					Set("CommandLine", "")).Set("Row", 1),
+				// Fails: ParentImage present.
+				ordereddict.NewDict().Set("EventData", ordereddict.NewDict().
+					Set("CommandLine", "cmd.exe").
+					Set("ParentImage", "explorer.exe")).Set("Row", 2),
+				// Fails: CommandLine missing.
+				ordereddict.NewDict().Set("EventData", ordereddict.NewDict()).Set("Row", 3),
+			},
+		},
+		{
+			description: "exists with an unsupported modifier",
+			rule: `
+title: Exists Unsupported
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|exists|contains: true
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", "a"),
+			},
+			log_regex: "modifier exists can not be combined with other modifiers",
+		},
+		{
+			description: "exists with a non-boolean value",
+			rule: `
+title: Exists Non-Boolean
+logsource:
+  product: windows
+  service: application
+
+detection:
+  selection:
+    Foo|exists: "yes"
+  condition: selection
+`,
+			fieldmappings: ordereddict.NewDict(),
+			rows: []*ordereddict.Dict{
+				ordereddict.NewDict().Set("Foo", "a"),
+			},
+			log_regex: "modifier exists requires a boolean value",
+		},
 	}
 )
 
@@ -684,10 +1116,6 @@ func (self *SigmaTestSuite) TestSigmaModifiers() {
 	result := ordereddict.NewDict()
 
 	ctx := context.Background()
-	scope := vql_subsystem.MakeScope().
-		AppendVars(ordereddict.NewDict().Set("ScopeVar", "I'm a scope var:"))
-
-	defer scope.Close()
 
 	plugin := SigmaPlugin{}
 
@@ -696,8 +1124,10 @@ func (self *SigmaTestSuite) TestSigmaModifiers() {
 			continue
 		}
 
+		scope := vql_subsystem.MakeScope().
+			AppendVars(ordereddict.NewDict().Set("ScopeVar", "I'm a scope var:"))
 		log_collector := &bytes.Buffer{}
-		scope.SetLogger(log.New(log_collector, "", 0))
+		scope.SetLogger(utils.NewWriteLogger(log_collector))
 
 		rows := []types.Row{}
 		args := ordereddict.NewDict().
@@ -740,11 +1170,16 @@ func (self *SigmaTestSuite) TestSigmaModifiers() {
 		result.Set(test_case.description, rows)
 
 		if test_case.log_regex != "" {
-			assert.Regexp(self.T(), test_case.log_regex,
-				log_collector.String())
+			re := regexp.MustCompile(test_case.log_regex)
+			vtesting.WaitUntilWithError(time.Second, self.T(), func() bool {
+				return re.MatchString(log_collector.String())
+			}, func() string {
+				return log_collector.String()
+			})
 		}
+		scope.Close()
 
-		os.Stderr.Write(log_collector.Bytes())
+		//os.Stderr.Write(log_collector.Bytes())
 	}
 
 	goldie.Assert(self.T(), "TestSigma",
@@ -1206,13 +1641,6 @@ func (self *SigmaTestSuite) TestSigmaCorrelations() {
 	result := ordereddict.NewDict()
 
 	ctx := context.Background()
-	scope := vql_subsystem.MakeScope().
-		AppendVars(ordereddict.NewDict().Set("ScopeVar", "I'm a scope var:"))
-
-	scope.SetLogger(log.New(os.Stdout, "", 0))
-
-	defer scope.Close()
-
 	plugin := SigmaPlugin{}
 
 	for idx, test_case := range sigmaCorrelationTestCases {
@@ -1222,8 +1650,11 @@ func (self *SigmaTestSuite) TestSigmaCorrelations() {
 			continue
 		}
 
+		scope := vql_subsystem.MakeScope().
+			AppendVars(ordereddict.NewDict().Set("ScopeVar", "I'm a scope var:"))
+
 		log_collector := &bytes.Buffer{}
-		scope.SetLogger(log.New(log_collector, "", 0))
+		scope.SetLogger(utils.NewWriteLogger(log_collector))
 
 		rows := []types.Row{}
 		args := ordereddict.NewDict().
@@ -1264,11 +1695,14 @@ func (self *SigmaTestSuite) TestSigmaCorrelations() {
 		result.Set(test_case.description, rows)
 
 		if test_case.log_regex != "" {
-			assert.Regexp(self.T(), test_case.log_regex,
-				log_collector.String())
+			re := regexp.MustCompile(test_case.log_regex)
+			vtesting.WaitUntil(time.Second, self.T(), func() bool {
+				return re.MatchString(log_collector.String())
+			})
 		}
+		defer scope.Close()
 
-		os.Stderr.Write(log_collector.Bytes())
+		//os.Stderr.Write(log_collector.Bytes())
 	}
 
 	goldie.Assert(self.T(), "TestSigmaCorrelation",

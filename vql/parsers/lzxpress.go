@@ -44,9 +44,11 @@ func (self *LZXpressFunction) Call(ctx context.Context,
 
 func (self LZXpressFunction) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "lzxpress_decompress",
-		Doc:     "Decompress an lzxpress blob.",
-		ArgType: type_map.AddType(scope, &LZXpressFunctionArgs{}),
+		Name:     "lzxpress_decompress",
+		Doc:      "Decompress an lzxpress blob.",
+		ArgType:  type_map.AddType(scope, &LZXpressFunctionArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
+		Version:  2,
 	}
 }
 

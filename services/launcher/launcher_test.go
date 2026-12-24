@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,8 @@ import (
 	"www.velocidex.com/golang/velociraptor/actions"
 	actions_proto "www.velocidex.com/golang/velociraptor/actions/proto"
 	artifacts_proto "www.velocidex.com/golang/velociraptor/artifacts/proto"
+	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
+	crypto_proto "www.velocidex.com/golang/velociraptor/crypto/proto"
 	"www.velocidex.com/golang/velociraptor/file_store/test_utils"
 	flows_proto "www.velocidex.com/golang/velociraptor/flows/proto"
 	"www.velocidex.com/golang/velociraptor/json"
@@ -44,6 +47,7 @@ import (
 	launcher_mod "www.velocidex.com/golang/velociraptor/services/launcher"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 	_ "www.velocidex.com/golang/velociraptor/vql/functions"
+	_ "www.velocidex.com/golang/velociraptor/vql/networking"
 	_ "www.velocidex.com/golang/velociraptor/vql/parsers/csv"
 	_ "www.velocidex.com/golang/velociraptor/vql/protocols"
 )
@@ -1167,6 +1171,159 @@ sources:
 		json.MustMarshalIndent(fixture))
 }
 
+// Serves the request path back as the content and counts the hits.
+func newUploadServer() (*httptest.Server, *int64) {
+	var hits int64
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt64(&hits, 1)
+			_, _ = w.Write([]byte("content of " + r.URL.Path))
+		}))
+	return server, &hits
+}
+
+var testUploadArtifacts = []string{`
+name: Test.Artifact.UploadPrecondition
+precondition: |
+  SELECT * FROM scope() WHERE UploadValue = 'content of /inner'
+parameters:
+- name: UploadValue
+  type: upload
+sources:
+- query: |
+    SELECT UploadValue FROM scope()
+`, `
+name: Test.Artifact.UploadNested
+parameters:
+- name: UploadValue
+  type: upload
+sources:
+- query: |
+    SELECT UploadValue AS Inner
+    FROM Artifact.Test.Artifact.UploadPrecondition(
+      UploadValue=UploadValue, preconditions=TRUE)
+
+- query: |
+    SELECT UploadValue AS Inner
+    FROM Artifact.Test.Artifact.UploadPrecondition(
+      UploadValue=UploadValue, preconditions=FALSE)
+`, `
+name: Test.Artifact.UploadNestedRenamed
+parameters:
+- name: Rules
+  type: upload
+sources:
+- query: |
+    SELECT UploadValue AS Inner
+    FROM Artifact.Test.Artifact.UploadPrecondition(
+      UploadValue=Rules, preconditions=TRUE)
+
+- query: |
+    SELECT UploadValue AS Inner
+    FROM Artifact.Test.Artifact.UploadPrecondition(
+      UploadValue=Rules, preconditions=FALSE)
+`}
+
+// Collect the artifact through the client code path with the upload
+// parameter set to the URL, and wait for the expected number of rows.
+func (self *LauncherTestSuite) collectWithUpload(
+	repository services.Repository,
+	artifact, parameter, url string, expected_rows int) (
+	*actions_proto.VQLCollectorArgs, []*ordereddict.Dict) {
+
+	request := &flows_proto.ArtifactCollectorArgs{
+		Creator:   "UserX",
+		ClientId:  "C.1234",
+		Artifacts: []string{artifact},
+		Specs: []*flows_proto.ArtifactSpec{
+			{
+				Artifact: artifact,
+				Parameters: &flows_proto.ArtifactParameters{
+					Env: []*actions_proto.VQLEnv{
+						{Key: parameter, Value: url},
+					},
+				},
+			},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	acl_manager := acl_managers.NullACLManager{}
+	launcher, err := services.GetLauncher(self.ConfigObj)
+	assert.NoError(self.T(), err)
+
+	compiled, err := launcher.CompileCollectorArgs(
+		ctx, self.ConfigObj, acl_manager, repository,
+		services.CompilerOptions{}, request)
+	assert.NoError(self.T(), err)
+	assert.Equal(self.T(), 1, len(compiled))
+
+	test_responder := responder.TestResponderWithFlowId(
+		self.ConfigObj, "F.TestUpload")
+	actions.VQLClientAction{}.StartQuery(
+		self.ConfigObj, ctx, test_responder, compiled[0])
+
+	var messages []*ordereddict.Dict
+	vtesting.WaitUntil(time.Second, self.T(), func() bool {
+		messages = getResponses(test_responder.Drain.Messages())
+		return len(messages) >= expected_rows
+	})
+	return compiled[0], messages
+}
+
+// The parameter preamble is prepended to the precondition, and the
+// client evaluates the precondition and then the sources in the same
+// scope, so the preamble runs twice. An upload parameter must still
+// be fetched exactly once and both the precondition and the sources
+// must see the downloaded content.
+func (self *LauncherTestSuite) TestUploadParameterWithPrecondition() {
+	server, hits := newUploadServer()
+	defer server.Close()
+
+	repository := self.LoadArtifacts(testUploadArtifacts...)
+	compiled, rows := self.collectWithUpload(repository,
+		"Test.Artifact.UploadPrecondition", "UploadValue",
+		server.URL+"/inner", 1)
+
+	assert.NotEqual(self.T(), "", compiled.Precondition)
+	assert.Equal(self.T(), 1, len(rows))
+	value, _ := rows[0].GetString("UploadValue")
+	assert.Equal(self.T(), "content of /inner", value)
+	assert.Equal(self.T(), int64(1), atomic.LoadInt64(hits))
+}
+
+// A wrapping artifact passes its upload parameter on to the wrapped
+// artifact through the Artifact() plugin. By then it holds the
+// content, so the wrapped artifact uses it as is and does not fetch
+// it again, whether or not its precondition runs and whatever the
+// caller named the parameter.
+func (self *LauncherTestSuite) TestUploadParameterArtifactPlugin() {
+	server, hits := newUploadServer()
+	defer server.Close()
+
+	repository := self.LoadArtifacts(testUploadArtifacts...)
+
+	for _, test_case := range []struct{ artifact, parameter string }{
+		{"Test.Artifact.UploadNested", "UploadValue"},
+		{"Test.Artifact.UploadNestedRenamed", "Rules"},
+	} {
+		atomic.StoreInt64(hits, 0)
+		_, rows := self.collectWithUpload(repository,
+			test_case.artifact, test_case.parameter,
+			server.URL+"/inner", 2)
+
+		assert.Equal(self.T(), 2, len(rows), test_case.artifact)
+		for _, row := range rows {
+			value, _ := row.GetString("Inner")
+			assert.Equal(self.T(), "content of /inner", value,
+				test_case.artifact)
+		}
+		assert.Equal(self.T(), int64(1), atomic.LoadInt64(hits),
+			test_case.artifact)
+	}
+}
+
 // Test that compiler rejects invalid artifacts
 func (self *LauncherTestSuite) TestInvalidArtifacts() {
 	artifact_definitions := []string{`
@@ -1303,6 +1460,88 @@ sources:
 
 	// Specifying MaxRows in the request overrides the setting.
 	assert.Equal(self.T(), request.MaxRows, uint64(100))
+}
+
+func (self *LauncherTestSuite) TestDefaultCollectionLimits() {
+	t := self.T()
+
+	artifact_definitions := []string{`
+name: Test.Artifact.Timeout
+resources:
+  timeout: 5
+sources:
+- query: |
+    SELECT * FROM scope()
+`, `
+name: Test.Artifact.NoResources
+sources:
+- query: |
+    SELECT * FROM scope()
+`}
+
+	manager, _ := services.GetRepositoryManager(self.ConfigObj)
+	repository := manager.NewRepository()
+	for _, definition := range artifact_definitions {
+		_, err := repository.LoadYaml(definition,
+			services.ArtifactOptions{
+				ValidateArtifact:  true,
+				ArtifactIsBuiltIn: true})
+		assert.NoError(t, err)
+	}
+
+	self.ConfigObj.Frontend.Resources = &config_proto.FrontendResourceControl{
+		DefaultMaxUploadBytes:    32 * 1024 * 1024 * 1024,
+		DefaultCollectionTimeout: 21600,
+	}
+
+	launcher, err := services.GetLauncher(self.ConfigObj)
+	assert.NoError(t, err)
+
+	client_info_manager, err := services.GetClientInfoManager(self.ConfigObj)
+	assert.NoError(t, err)
+
+	client_id := fmt.Sprintf("C.%d", utils.GetId())
+	self.CreateClient(client_id)
+
+	schedule := func(
+		request *flows_proto.ArtifactCollectorArgs) *crypto_proto.FlowRequest {
+		request.ClientId = client_id
+		request.Creator = "admin"
+		request.Artifacts = []string{
+			"Test.Artifact.Timeout", "Test.Artifact.NoResources"}
+
+		_, err := launcher.ScheduleArtifactCollection(
+			self.Ctx, self.ConfigObj, acl_managers.NullACLManager{},
+			repository, request, utils.SyncCompleter)
+		assert.NoError(t, err)
+
+		tasks, err := client_info_manager.GetClientTasks(self.Ctx, client_id)
+		assert.NoError(t, err)
+		for _, task := range tasks {
+			if task.FlowRequest != nil {
+				return task.FlowRequest
+			}
+		}
+		t.Fatalf("No flow request was queued for %v", client_id)
+		return nil
+	}
+
+	// Nothing set on the request: the configured defaults apply, but
+	// an artifact's own timeout still wins.
+	flow_request := schedule(&flows_proto.ArtifactCollectorArgs{})
+	assert.Equal(t, uint64(32*1024*1024*1024), flow_request.MaxUploadBytes)
+	assert.Equal(t, 2, len(flow_request.VQLClientActions))
+	assert.Equal(t, uint64(5), flow_request.VQLClientActions[0].Timeout)
+	assert.Equal(t, uint64(21600), flow_request.VQLClientActions[1].Timeout)
+
+	// Limits set on the request override the defaults.
+	flow_request = schedule(&flows_proto.ArtifactCollectorArgs{
+		MaxUploadBytes: 1000,
+		Timeout:        20,
+	})
+	assert.Equal(t, uint64(1000), flow_request.MaxUploadBytes)
+	assert.Equal(t, uint64(20), flow_request.VQLClientActions[0].Timeout)
+	assert.Equal(t, uint64(20), flow_request.VQLClientActions[1].Timeout)
 }
 
 func (self *LauncherTestSuite) TestMaxWait() {

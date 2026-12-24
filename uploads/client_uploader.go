@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"strconv"
 	"sync"
@@ -22,8 +21,10 @@ import (
 	"www.velocidex.com/golang/velociraptor/json"
 	"www.velocidex.com/golang/velociraptor/responder"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/vfilter"
+	"www.velocidex.com/golang/vfilter/types"
 )
 
 var (
@@ -46,7 +47,7 @@ type VelociraptorUploader struct {
 	ctx          context.Context
 	cancel       func()
 	transactions chan *Transaction
-	logger       *log.Logger
+	logger       types.Logger
 	count        int
 	id           uint64
 
@@ -57,7 +58,7 @@ type VelociraptorUploader struct {
 
 func NewVelociraptorUploader(
 	ctx context.Context,
-	logger *log.Logger,
+	logger types.Logger,
 	deadline time.Duration,
 	responder responder.Responder) *VelociraptorUploader {
 	sub_ctx, cancel := context.WithTimeout(ctx, deadline)
@@ -112,7 +113,7 @@ outer:
 	}
 
 	if count > 0 && self.logger != nil {
-		self.logger.Printf(
+		self.logger.Printf(nil,
 			"ERROR:Client Uploader:Aborting client uploader with %v transactions outstanding: %v",
 			count, utils.Cause(self.ctx))
 	}
@@ -314,7 +315,7 @@ func (self *VelociraptorUploader) Upload(
 		result = &UploadResponse{
 			StoredName: store_as_name.String(),
 			Accessor:   accessor,
-			Components: store_as_name.Components[:],
+			Components: utils.CopySlice(store_as_name.Components),
 			ID:         upload_id,
 		}
 		closer(result)
@@ -403,7 +404,7 @@ func (self *VelociraptorUploader) _Upload(
 	result = &UploadResponse{
 		StoredName: store_as_name.String(),
 		Accessor:   accessor,
-		Components: store_as_name.Components[:],
+		Components: utils.CopySlice(store_as_name.Components),
 		ID:         upload_id,
 	}
 	if accessor != "data" {
@@ -627,7 +628,11 @@ func (self *VelociraptorUploader) maybeUploadSparse(
 				to_read_buf = BUFF_SIZE
 			}
 
-			buffer := make([]byte, to_read_buf)
+			buffer, err := allocs.MakeByteSlice(
+				int(to_read_buf), constants.MAX_MEMORY_MEDIUM)
+			if err != nil {
+				return nil, err
+			}
 			read_bytes, err := range_reader.Read(buffer)
 			// Hard read error - give up.
 			if err != nil && err != io.EOF {

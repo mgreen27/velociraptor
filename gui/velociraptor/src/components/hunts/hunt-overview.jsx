@@ -20,6 +20,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import api from '../core/api-service.jsx';
 import {CancelToken} from 'axios';
 import { requestToParameters } from "../flows/utils.jsx";
+import { runArtifact } from "../flows/utils.jsx";
 import AvailableDownloads from "../notebooks/downloads.jsx";
 
 const POLL_TIME = 5000;
@@ -159,6 +160,30 @@ export default class HuntOverview extends React.Component {
             params.csv_format = true;
             break;
 
+        case 'background':
+            // Just fire and forget - the GUI will refresh by itself.
+            api.post("v1/CollectArtifact", {
+                client_id: "server",
+                allow_custom_overrides: true,
+                artifacts: ["Server.Utils.ExportHunt"],
+                specs: [{artifact: "Server.Utils.ExportHunt",
+                         parameters: {env:[{
+                             key: "TargetHuntId",
+                             value: params.hunt_id,
+                         },{
+                             key: "OnlyCombined",
+                             value: "Y",
+                         },{
+                             key: "Format",
+                             value: "JSON",
+                         },{
+                             key: "Password",
+                             value: params.password == "" ? "N" : "Y",
+                         }]}
+                        }],
+            });
+            return;
+
         default:
             return;
         }
@@ -245,6 +270,20 @@ export default class HuntOverview extends React.Component {
                       <>
                         <dt className="col-4">{T("Include OS")}</dt>
                         <dd className="col-8">{hunt.condition.os.os}</dd>
+                      </>}
+                    { hunt.condition && hunt.condition.hostname_regex &&
+                      <>
+                        <dt className="col-4">{T("Include Hostname")}</dt>
+                        <dd className="col-8">{hunt.condition.hostname_regex}</dd>
+                      </>}
+                    { hunt.condition && !_.isEmpty(hunt.condition.metadata) &&
+                      <>
+                        <dt className="col-4">{T("Include Metadata")}</dt>
+                        <dd className="col-8">
+                          {_.map(hunt.condition.metadata, (v, idx) => {
+                              return <div key={idx}>{v.key} =~ {v.regex}</div>;
+                          })}
+                        </dd>
                       </>}
                     { hunt.condition && hunt.condition.excluded_labels &&
                       <>
@@ -360,6 +399,10 @@ export default class HuntOverview extends React.Component {
                             <Dropdown.Item
                               onClick={() => this.prepareDownload('summary-json')}>
                               {T("Summary (JSON Only)")}
+                            </Dropdown.Item>
+                            <Dropdown.Item
+                              onClick={() => this.prepareDownload("background")}>
+                                {T("Background Export")}
                             </Dropdown.Item>
                           </Dropdown.Menu>
                         </Dropdown>

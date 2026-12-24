@@ -35,9 +35,10 @@ jobs:
 
     - name: Install Musl
       run: |
-        wget https://musl.libc.org/releases/musl-1.2.5.tar.gz
-        tar -xvzf musl-1.2.5.tar.gz
-        cd musl-1.2.5
+        # Use our archive because upstream is having uptime issues.
+        wget https://github.com/Velocidex/musl/archive/refs/tags/v1.2.6.tar.gz
+        tar -xvzf v1.2.6.tar.gz
+        cd musl-1.2.6
         ./configure
         sudo make install
         cd ..

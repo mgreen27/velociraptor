@@ -1,8 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
 	"fmt"
-	"io/ioutil"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,7 +13,6 @@ import (
 	"www.velocidex.com/golang/velociraptor/logging"
 	"www.velocidex.com/golang/velociraptor/services/writeback"
 	"www.velocidex.com/golang/velociraptor/utils"
-	"www.velocidex.com/golang/velociraptor/utils/tempfile"
 )
 
 var (
@@ -67,16 +66,10 @@ func (self *Loader) WithTempdir(tmpdir string) *Loader {
 	self.validators = append(self.validators, validatorFunction{
 		name: "WithTempdir",
 		validator: func(self *Loader, config_obj *config_proto.Config) error {
-			// Expand the tmpdir if needed.
-			tmpdir = utils.ExpandEnv(tmpdir)
-
-			err := tempfile.SetTempDir(tmpdir)
-			if err != nil {
-				self.Log("Can not write in temp directory to <red>%v</red>",
-					tmpdir)
-				return err
+			if config_obj.Defaults == nil {
+				config_obj.Defaults = &config_proto.Defaults{}
 			}
-			self.Log("Setting temp directory to <green>%v", tmpdir)
+			config_obj.Defaults.Tempdir = tmpdir
 			return nil
 		}})
 	return self
@@ -402,7 +395,10 @@ func (self *Loader) WithApiLoader(filename string) *Loader {
 					fmt.Errorf("ApiLoader: %w", err),
 				}
 			}
-			self.Log("Loaded api config from %v", filename)
+			self.Log("Loaded api config from %v (User %v - %v)",
+				filename,
+				result.ApiConfig.Name,
+				result.ApiConfig.ClientCertFingerprint)
 			return result, nil
 		}})
 	return self
@@ -560,7 +556,7 @@ func (self *Loader) LoadAndValidate() (*config_proto.Config, error) {
 func read_config_from_file(filename string) (*config_proto.Config, error) {
 	result := &config_proto.Config{}
 
-	data, err := ioutil.ReadFile(filename)
+	data, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, errors.Wrap(err, 0)
 	}
@@ -575,7 +571,7 @@ func read_config_from_file(filename string) (*config_proto.Config, error) {
 func read_api_config_from_file(filename string) (*config_proto.Config, error) {
 	result := &config_proto.Config{ApiConfig: &config_proto.ApiClientConfig{}}
 
-	data, err := ioutil.ReadFile(filename)
+	data, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, errors.Wrap(err, 0)
 	}
@@ -584,6 +580,20 @@ func read_api_config_from_file(filename string) (*config_proto.Config, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, 0)
 	}
+
+	// Calculate the fingerprint
+	cert, err := utils.ParseX509CertFromPemStr([]byte(result.ApiConfig.ClientCert))
+	if err != nil {
+		return nil, HardError{err}
+	}
+	result.ApiConfig.ClientCertFingerprint = fmt.Sprintf(
+		"%x", sha256.Sum256(cert.Raw))
+
+	// The name stored in the config file is not really relevant as we
+	// always use the CN in the certificate. So we just overwrite it
+	// with the correct name.
+	result.ApiConfig.Name = cert.Subject.CommonName
+
 	return result, nil
 }
 

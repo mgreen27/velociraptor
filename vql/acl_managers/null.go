@@ -2,7 +2,6 @@ package acl_managers
 
 import (
 	"www.velocidex.com/golang/velociraptor/acls"
-	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
 	"www.velocidex.com/golang/velociraptor/constants"
 )
 
@@ -23,14 +22,15 @@ func (self NullACLManager) CheckAccessWithArgs(
 	return true, nil
 }
 
-// NOOP
-func (self NullACLManager) SwitchDefaultOrg(config_obj *config_proto.Config) {}
-
 func (self NullACLManager) CheckAccessInOrg(
 	org_id string, permission ...acls.ACL_PERMISSION) (bool, error) {
 	return true, nil
 }
 
 func (self NullACLManager) GetPrincipal() string {
+	return constants.PinnedServerName
+}
+
+func (self NullACLManager) GetOriginalPrincipal() string {
 	return constants.PinnedServerName
 }

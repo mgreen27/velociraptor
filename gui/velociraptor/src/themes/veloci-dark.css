@@ -86,6 +86,7 @@
 
   --color-tab: var(--color-table-heading-background);
   --color-tab-active: var(--color-btn-default-background);
+  --color-tab-non-active-background: var(--color-table-heading-background);
 
   --color-resizer: var(--color-accent-50);
   --color-resizer-hover: var(--color-accent-100);
@@ -727,7 +728,6 @@ body.veloci-dark {
   opacity: 0.8;
   filter: invert(1);
   text-shadow: none;
-  outline: none;
 }
 
 .veloci-dark .modal-header .btn-close:hover,
@@ -735,7 +735,6 @@ body.veloci-dark {
   color: var(--color-foreground);
   opacity: 1;
   text-shadow: none;
-  outline: none;
 }
 
 /* notebooks */

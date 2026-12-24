@@ -34,6 +34,7 @@ import (
 	_ "www.velocidex.com/golang/velociraptor/result_sets/timed"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 	_ "www.velocidex.com/golang/velociraptor/vql/functions"
+	_ "www.velocidex.com/golang/velociraptor/vql/tools"
 )
 
 type ServerArtifactsTestSuite struct {
@@ -516,7 +517,7 @@ sources:
 		constants.VELOCIRAPTOR_SERVER_CLIENT_ID, details.Context.SessionId)
 	log_data := test_utils.FileReadAll(self.T(), self.ConfigObj,
 		flow_path_manager.Log())
-	assert.Contains(self.T(), log_data, "Permission denied: [MACHINE_STATE]")
+	assert.Contains(self.T(), log_data, "PermissionDenied: [MACHINE_STATE]")
 }
 
 /*
@@ -602,7 +603,7 @@ sources:
 			details.Context.SessionId)
 		log_data := test_utils.FileReadAll(self.T(), self.ConfigObj,
 			flow_path_manager.Log())
-		assert.Contains(self.T(), log_data, "Permission denied: [MACHINE_STATE]")
+		assert.Contains(self.T(), log_data, "PermissionDenied: [MACHINE_STATE]")
 	}
 
 	// Run the collection again but this time with the Impersonated

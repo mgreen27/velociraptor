@@ -345,9 +345,10 @@ func StartFrontendHttps(
 		config_obj.Frontend.BindPort)
 
 	server := &http.Server{
-		Addr:     listenAddr,
-		Handler:  router,
-		ErrorLog: logging.NewPlainLogger(config_obj, &logging.FrontendComponent),
+		Addr:    listenAddr,
+		Handler: router,
+		ErrorLog: utils.NewStandardLogger(
+			logging.NewPlainLogger(config_obj, &logging.FrontendComponent)),
 
 		// https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/
 		ReadTimeout:  500 * time.Second,
@@ -424,9 +425,10 @@ func StartFrontendPlainHttp(
 		config_obj.Frontend.BindPort)
 
 	server := &http.Server{
-		Addr:     listenAddr,
-		Handler:  router,
-		ErrorLog: logging.NewPlainLogger(config_obj, &logging.FrontendComponent),
+		Addr:    listenAddr,
+		Handler: router,
+		ErrorLog: utils.NewStandardLogger(
+			logging.NewPlainLogger(config_obj, &logging.FrontendComponent)),
 
 		// https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/
 		ReadTimeout:  500 * time.Second,
@@ -534,9 +536,10 @@ func StartFrontendWithAutocert(
 
 	server := &http.Server{
 		// ACME protocol requires TLS be served over port 443.
-		Addr:     ":https",
-		Handler:  mux,
-		ErrorLog: logging.NewPlainLogger(config_obj, &logging.FrontendComponent),
+		Addr:    ":https",
+		Handler: mux,
+		ErrorLog: utils.NewStandardLogger(
+			logging.NewPlainLogger(config_obj, &logging.FrontendComponent)),
 
 		// https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/
 		ReadTimeout:  500 * time.Second,
@@ -622,9 +625,10 @@ func StartHTTPGUI(
 		config_obj.GUI.BindPort)
 
 	server := &http.Server{
-		Addr:     listenAddr,
-		Handler:  mux,
-		ErrorLog: logging.NewPlainLogger(config_obj, &logging.FrontendComponent),
+		Addr:    listenAddr,
+		Handler: mux,
+		ErrorLog: utils.NewStandardLogger(
+			logging.NewPlainLogger(config_obj, &logging.FrontendComponent)),
 
 		// https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/
 		ReadTimeout:  500 * time.Second,
@@ -701,9 +705,10 @@ func StartSelfSignedGUI(
 		config_obj.GUI.BindPort)
 
 	server := &http.Server{
-		Addr:     listenAddr,
-		Handler:  mux,
-		ErrorLog: logging.NewPlainLogger(config_obj, &logging.FrontendComponent),
+		Addr:    listenAddr,
+		Handler: mux,
+		ErrorLog: utils.NewStandardLogger(
+			logging.NewPlainLogger(config_obj, &logging.FrontendComponent)),
 
 		// https://blog.cloudflare.com/the-complete-guide-to-golang-net-http-timeouts/
 		ReadTimeout:  500 * time.Second,
@@ -802,7 +807,12 @@ func getTLSConfig(config_obj *config_proto.Config, in *tls.Config) error {
 	}
 
 	in.MinVersion = tls.VersionTLS13
+	// Since Go 1.24 this is the set of enabled key exchanges, the
+	// order is ignored. Enable the hybrid post quantum groups, so
+	// recorded traffic can not be decrypted later, and keep the NIST
+	// curves for clients that do not offer them.
 	in.CurvePreferences = []tls.CurveID{
+		tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024,
 		tls.CurveP521, tls.CurveP384, tls.CurveP256}
 	in.ClientSessionCache = tls.NewLRUClientSessionCache(int(expected_clients))
 

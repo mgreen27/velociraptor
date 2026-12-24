@@ -45,6 +45,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/result_sets"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/services/journal"
+	"www.velocidex.com/golang/velociraptor/services/sanity"
 	"www.velocidex.com/golang/velociraptor/utils"
 	"www.velocidex.com/golang/velociraptor/vql/acl_managers"
 )
@@ -120,12 +121,15 @@ func (self *EnrollmentService) ProcessEnrollment(
 		return err
 	}
 
-	client_info, err := client_info_manager.Get(ctx, client_id)
+	last_interrogate, err := services.GetClientInfoItemString(ctx, config_obj, client_id,
+		func(client_info *actions_proto.ClientInfo) (string, error) {
+			return client_info.LastInterrogateFlowId, nil
+		})
 
 	// If we have a valid client record we do not need to
 	// interrogate. Interrogation happens automatically only once -
 	// the first time a client appears.
-	if err == nil && client_info.LastInterrogateFlowId != "" {
+	if err == nil && last_interrogate != "" {
 		return nil
 	}
 
@@ -149,14 +153,17 @@ func (self *EnrollmentService) ProcessEnrollment(
 	}
 
 	// Try again in case things changed while we waited for the limiter.
-	client_info, err = client_info_manager.Get(ctx, client_id)
-	if err == nil && client_info.LastInterrogateFlowId != "" {
+	last_interrogate, err = services.GetClientInfoItemString(ctx, config_obj, client_id,
+		func(client_info *actions_proto.ClientInfo) (string, error) {
+			return client_info.LastInterrogateFlowId, nil
+		})
+	if err == nil && last_interrogate != "" {
 		return nil
 	}
 
 	// Create a placeholder client record for interrogation.
 	err = client_info_manager.Set(ctx, &services.ClientInfo{
-		&actions_proto.ClientInfo{
+		ClientInfo: &actions_proto.ClientInfo{
 			ClientId: client_id,
 		}})
 	if err != nil {
@@ -313,7 +320,15 @@ func modifyRecord(ctx context.Context,
 
 	label_array, ok := row.GetStrings("Labels")
 	if ok {
-		client_info.Labels = append(client_info.Labels, label_array...)
+		// Filter the labels by the allowed labels for client self
+		// labeling.
+		for _, label := range label_array {
+			if sanity.ClientSelfLabelRegex != nil &&
+				!sanity.ClientSelfLabelRegex.MatchString(label) {
+				continue
+			}
+			client_info.Labels = append(client_info.Labels, label)
+		}
 		client_info.Labels = utils.Uniquify(client_info.Labels)
 	}
 

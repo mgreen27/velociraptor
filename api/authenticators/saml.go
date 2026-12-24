@@ -43,6 +43,9 @@ func (self *SamlAuthenticator) AuthRedirectTemplate() string {
 }
 
 func (self *SamlAuthenticator) AddHandlers(mux *api_utils.ServeMux) error {
+	// Address potential panic https://pkg.go.dev/vuln/GO-2026-6909
+	defer utils.CheckForPanic("SamlAuthenticator")
+
 	logger := logging.GetLogger(self.config_obj, &logging.GUIComponent)
 	key, err := crypto_utils.ParseRsaPrivateKeyFromPemStr([]byte(
 		self.authenticator.SamlPrivateKey))
@@ -121,6 +124,9 @@ func (self *SamlAuthenticator) AuthenticateUserHandler(
 	return api_utils.HandlerFunc(parent,
 		func(w http.ResponseWriter, r *http.Request) {
 			session, err := samlMiddleware.Session.GetSession(r)
+			// Address potential panic https://pkg.go.dev/vuln/GO-2026-6909
+			defer utils.CheckForPanic("SamlAuthenticator")
+
 			if session == nil || err != nil {
 				reject_handler.ServeHTTP(w, r)
 				return
@@ -132,9 +138,17 @@ func (self *SamlAuthenticator) AuthenticateUserHandler(
 				return
 			}
 
+			remote_addr := utils.RemoteAddr(r, self.config_obj.GUI.GetForwardedProxyHeader())
 			username := sa.GetAttributes().Get(self.user_attribute)
 
-			user_record, err := self.MaybeCreateUser(r.Context(), username, r.RemoteAddr)
+			// These are not real users ever.
+			if utils.IsGatewayUser(self.config_obj, username) ||
+				utils.IsSuperuser(self.config_obj, username) {
+				reject_handler.ServeHTTP(w, r)
+				return
+			}
+
+			user_record, err := self.MaybeCreateUser(r.Context(), username, remote_addr)
 			if err != nil {
 				err := services.LogAudit(r.Context(),
 					self.config_obj, username, "Authorization Failed",
@@ -142,11 +156,11 @@ func (self *SamlAuthenticator) AuthenticateUserHandler(
 						Set("error", err).
 						Set("username", username).
 						Set("roles", self.user_roles).
-						Set("remote", r.RemoteAddr))
+						Set("remote", remote_addr))
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.GUIComponent)
 					logger.Error("<red>Authorization failed</> %v %v %v",
-						username, err, r.RemoteAddr)
+						username, err, remote_addr)
 				}
 
 				http.Error(w,
@@ -161,11 +175,11 @@ func (self *SamlAuthenticator) AuthenticateUserHandler(
 					ordereddict.NewDict().
 						Set("username", username).
 						Set("roles", self.user_roles).
-						Set("remote", r.RemoteAddr))
+						Set("remote", remote_addr))
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.GUIComponent)
 					logger.Error("<red>Role Assignment Failed</> %v %v",
-						username, r.RemoteAddr)
+						username, remote_addr)
 				}
 
 				http.Error(w,
@@ -182,12 +196,12 @@ func (self *SamlAuthenticator) AuthenticateUserHandler(
 					ordereddict.NewDict().
 						Set("username", username).
 						Set("roles", self.user_roles).
-						Set("remote", r.RemoteAddr).
+						Set("remote", remote_addr).
 						Set("status", http.StatusUnauthorized))
 				if err != nil {
 					logger := logging.GetLogger(self.config_obj, &logging.GUIComponent)
 					logger.Error("<red>no saml_user_roles set</> %v %v",
-						username, r.RemoteAddr)
+						username, remote_addr)
 				}
 
 				http.Error(w,

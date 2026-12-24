@@ -92,9 +92,10 @@ func (self LRUFunction) GetMembers(
 
 func (self LRUFunction) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "lru",
-		Doc:     "Creates an LRU object",
-		ArgType: type_map.AddType(scope, &LRUFunctionArgs{}),
+		Name:     "lru",
+		Doc:      "Creates an LRU object",
+		ArgType:  type_map.AddType(scope, &LRUFunctionArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 
@@ -111,7 +112,7 @@ func (self LRUFunction) Call(ctx context.Context, scope vfilter.Scope,
 	result := &LRUCache{
 		lru: ttlcache.NewCache(),
 	}
-	result.lru.SetTTL(time.Hour)
+	_ = result.lru.SetTTL(time.Hour)
 	err = scope.AddDestructor(func() {
 		result.lru.Close()
 	})

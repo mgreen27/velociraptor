@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/Velocidex/yaml/v2"
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
 	"www.velocidex.com/golang/velociraptor/services"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -41,7 +41,7 @@ func (self OrgsPlugin) Call(
 		}
 
 		// ACLs are checked by the users module
-		principal := vql_subsystem.GetPrincipal(scope)
+		principal := vql_subsystem.GetOriginalPrincipal(scope)
 		for _, org_record := range user_manager.GetOrgs(ctx, principal) {
 			org_config_obj, err := org_manager.GetOrgConfig(org_record.Id)
 			if err != nil {

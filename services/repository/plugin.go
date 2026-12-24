@@ -51,8 +51,9 @@ func (self *ArtifactRepositoryPlugin) Name() string {
 func (self *ArtifactRepositoryPlugin) Info(
 	scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.PluginInfo {
 	return &vfilter.PluginInfo{
-		Name: self.Name(),
-		Doc:  "A pseudo plugin for accessing the artifacts repository from VQL.",
+		Name:     self.Name(),
+		Doc:      "A pseudo plugin for accessing the artifacts repository from VQL.",
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 
@@ -173,7 +174,8 @@ func (self *ArtifactRepositoryPlugin) Call(
 		requests, err := launcher.CompileCollectorArgs(
 			ctx, self.config_obj, acl_manager, self.repository,
 			services.CompilerOptions{
-				DisablePrecondition: !precondition,
+				DisablePrecondition:  !precondition,
+				SkipUploadConversion: true,
 			},
 			&flows_proto.ArtifactCollectorArgs{
 				Artifacts: []string{artifact_name},
@@ -308,14 +310,11 @@ func (self *ArtifactRepositoryPlugin) copyScope(
 	// change with subscopes so it should be faster to get them from
 	// the context.
 	for _, field := range []string{
-		vql_subsystem.ACL_MANAGER_VAR,
 		constants.SCOPE_MOCK,
 		constants.SCOPE_CONFIG,
 		constants.SCOPE_THROTTLE,
 		constants.SCOPE_ROOT,
-		constants.SCOPE_RESPONDER,
-		constants.SCOPE_REPOSITORY,
-		constants.SCOPE_UPLOADER} {
+		constants.SCOPE_RESPONDER} {
 		value, pres := scope.Resolve(field)
 		if pres {
 			env.Set(field, value)
@@ -346,8 +345,11 @@ func (self *ArtifactRepositoryPlugin) copyScope(
 
 	// Copy critical context variables
 	for _, field := range []string{
+		vql_subsystem.ACL_MANAGER_VAR,
 		constants.SCOPE_RESPONDER_CONTEXT,
 		vql_subsystem.CACHE_VAR,
+		constants.SCOPE_REPOSITORY,
+		constants.SCOPE_UPLOADER,
 	} {
 		value, pres := scope.GetContext(field)
 		if pres {

@@ -2,15 +2,16 @@ package server_artifacts
 
 import (
 	"context"
-	"io"
+	"sync"
 
 	actions_proto "www.velocidex.com/golang/velociraptor/actions/proto"
 	crypto_proto "www.velocidex.com/golang/velociraptor/crypto/proto"
 	flows_proto "www.velocidex.com/golang/velociraptor/flows/proto"
+	"www.velocidex.com/golang/vfilter/types"
 )
 
 type LogWriter interface {
-	io.Writer
+	types.Logger
 	Close()
 }
 type QueryContext interface {
@@ -34,7 +35,7 @@ type CollectionContextManager interface {
 	Load() error
 
 	// Start writing the collection context to storage.
-	StartRefresh()
+	StartRefresh(wg *sync.WaitGroup)
 
 	// A Query context track a single query in the collection.
 	GetQueryContext(query *actions_proto.VQLCollectorArgs) QueryContext

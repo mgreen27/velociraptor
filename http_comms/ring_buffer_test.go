@@ -13,6 +13,7 @@ import (
 	crypto_proto "www.velocidex.com/golang/velociraptor/crypto/proto"
 	"www.velocidex.com/golang/velociraptor/logging"
 	"www.velocidex.com/golang/velociraptor/responder"
+	"www.velocidex.com/golang/velociraptor/utils"
 	"www.velocidex.com/golang/velociraptor/utils/tempfile"
 )
 
@@ -21,9 +22,8 @@ var (
 )
 
 func getTempFile(t *testing.T) string {
-	fd, err := tempfile.TempFile("")
+	fd, err := tempfile.TempFile("tmp")
 	assert.NoError(t, err)
-	defer os.Remove(fd.Name())
 	defer fd.Close()
 
 	return fd.Name()
@@ -211,6 +211,8 @@ func TestRingBuffer(t *testing.T) {
 // conditions based on the logged messages. After each error the file
 // should be reset to its original virgin state.
 func TestRingBufferCorruption(t *testing.T) {
+	PREPARE_FOR_TESTS = true
+
 	filename := getTempFile(t)
 	test_string := "Hello"
 
@@ -245,7 +247,8 @@ func TestRingBufferCorruption(t *testing.T) {
 	// Create a very short file.
 	os.Remove(filename)
 
-	fd, err = os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0700)
+	fd, err = os.OpenFile(filename,
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 	assert.NoError(t, err)
 	n, err = fd.Write([]byte{20, 0, 0, 0, 0, 0, 0, 0})
 	assert.NoError(t, err)
@@ -260,7 +263,8 @@ func TestRingBufferCorruption(t *testing.T) {
 	assert.Equal(t, int64(FirstRecordOffset), ring_buffer.header.WritePointer)
 
 	// Invalid header.
-	fd, err = os.OpenFile(filename, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0700)
+	fd, err = os.OpenFile(filename,
+		utils.TRUCATE_FILE_FLAGS, utils.DEFAULT_PERMISSION)
 	assert.NoError(t, err)
 	fd.Seek(0, 0)
 	n, err = fd.Write([]byte{20, 0, 0, 0, 0, 0, 0, 0})
@@ -292,7 +296,7 @@ func TestRingBufferCorruption(t *testing.T) {
 	assert.Equal(t, len(lease), 0)
 
 	assert.Equal(t, checkLogMessage(hook,
-		"Possible corruption detected - item length is too large."), true)
+		"Possible corruption detected - item length is too large 1099494850580 MemoryError."), true)
 
 	assert.Equal(t, int64(FirstRecordOffset), ring_buffer.header.WritePointer)
 }

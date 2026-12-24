@@ -50,7 +50,7 @@ func syncFlowTables(
 		ctx, config_obj, file_store_factory,
 		hunt_path_manager.Clients(), options)
 	if err != nil {
-		return nil, err
+		return stats, utils.NotFoundIsOK(err)
 	}
 	defer rs_reader.Close()
 
@@ -75,11 +75,11 @@ func syncFlowTables(
 		}
 	}
 
-	rs_writer, err := result_sets.NewResultSetWriter(file_store_factory,
+	rs_writer, err := result_sets.NewAtomicResultSetWriter(file_store_factory,
 		hunt_path_manager.EnrichedClients(), json.DefaultEncOpts(),
-		utils.SyncCompleter, result_sets.TruncateMode)
+		utils.SyncCompleter)
 	if err != nil {
-		return nil, err
+		return stats, utils.NotFoundIsOK(err)
 	}
 	defer rs_writer.Close()
 
@@ -192,7 +192,7 @@ func (self *HuntDispatcher) GetFlows(
 		table_to_query, options.ResultSetOptions)
 	if err != nil {
 		close(output_chan)
-		return output_chan, 0, err
+		return output_chan, 0, utils.NotFoundIsOK(err)
 	}
 
 	// Seek to the row we need.

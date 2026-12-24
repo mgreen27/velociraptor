@@ -12,10 +12,10 @@ import (
 	"os"
 	"regexp"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/Velocidex/yaml/v2"
 	"github.com/go-errors/errors"
 	"www.velocidex.com/golang/velociraptor/accessors"
 	"www.velocidex.com/golang/velociraptor/acls"
@@ -33,6 +33,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/result_sets"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -533,7 +534,8 @@ func ExportNotebookToHTML(
 			return nil, err
 		}
 
-		_, err = tee_writer.Write([]byte(fmt.Sprintf(HtmlPreable, notebook.Name)))
+		_, err = fmt.Fprintf(tee_writer, HtmlPreable,
+			html.EscapeString(notebook.Name))
 		if err != nil {
 			return nil, err
 		}
@@ -615,8 +617,8 @@ func ExportNotebookToHTML(
 					if err != nil {
 						return in
 					}
-					return fmt.Sprintf(`<img src="data:image/png;base64,%s">`,
-						data)
+					return fmt.Sprintf(
+						`<img src="data:image/png;base64,%s">`, data)
 				})
 
 			// Fix up <a href tags.
@@ -637,7 +639,9 @@ func ExportNotebookToHTML(
 						return in
 					}
 					return fmt.Sprintf(`<a href="#" onclick="downloadFile('%s', '%s')">%s</a>`,
-						data, filename, filename)
+						data,
+						template.JSEscapeString(filename),
+						template.JSEscapeString(filename))
 				})
 
 			// Expand tables
@@ -678,7 +682,9 @@ func ExportNotebookToHTML(
 					filename := upload.Name
 					new_cell_output += fmt.Sprintf(
 						`<li><a href="#" onclick="downloadFile('%s', '%s')">%s</a></li>`,
-						base64.StdEncoding.EncodeToString(data), filename, filename)
+						base64.StdEncoding.EncodeToString(data),
+						html.EscapeString(filename),
+						html.EscapeString(filename))
 				}
 				new_cell_output += "</ul>\n"
 			}

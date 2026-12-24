@@ -8,10 +8,10 @@ import (
 	"text/template"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/Velocidex/yaml/v2"
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 )
 
 var (
@@ -168,6 +168,11 @@ exit $RETVAL
 		// installs. We create the relevant files in this script based
 		// on detecting the type of system we are running on.
 		"Postin": `
+# Create the default privileged tool cache directory.
+mkdir -p /var/lib/velociraptor/tools
+chmod 0700 /var/lib/velociraptor/tools
+chown root:root /var/lib/velociraptor/tools
+
 # Lock down permissions on the config file.
 chmod -R go-r $(dirname "{{.ConfigPath}}")
 chown root:root {{.VelociraptorBinaryPath}}
@@ -187,6 +192,9 @@ else
 cat << SYSVSCRIPT > /etc/rc.d/init.d/{{.SysvService}}
 {{ ShellEscape ( Expand "SysvServiceDefinition" ) }}
 SYSVSCRIPT
+
+  # Allow the server to bind to low ports and increase its fd limit.
+  setcap CAP_SYS_RESOURCE,CAP_NET_BIND_SERVICE=+eip {{.VelociraptorBinaryPath}}
 
   /bin/chmod +x /etc/rc.d/init.d/{{.SysvService}}
 
@@ -308,8 +316,6 @@ chmod -R go-r $(dirname "{{.ConfigPath}}")
 chown root:root {{.VelociraptorBinaryPath}}
 chmod 755 {{.VelociraptorBinaryPath}}
 
-# Allow the server to bind to low ports and increase its fd limit.
-setcap CAP_SYS_RESOURCE,CAP_NET_BIND_SERVICE=+eip {{.VelociraptorBinaryPath}}
 /bin/systemctl enable {{.SystemdServiceFile}}
 /bin/systemctl start {{.SystemdServiceFile}}
 `,
@@ -322,6 +328,11 @@ setcap CAP_SYS_RESOURCE,CAP_NET_BIND_SERVICE=+eip {{.VelociraptorBinaryPath}}
 	DebClientTemplates = map[string]string{
 		"ServiceDefinition": RPMClientTemplate["ServiceDefinition"],
 		"PostInst": `
+# Create the default privileged tool cache directory.
+mkdir -p /var/lib/velociraptor/tools
+chmod 0700 /var/lib/velociraptor/tools
+chown root:root /var/lib/velociraptor/tools
+
 # Lock down permissions on the config file.
 chmod -R go-r $(dirname "{{.ConfigPath}}")
 chown root:root {{.VelociraptorBinaryPath}}

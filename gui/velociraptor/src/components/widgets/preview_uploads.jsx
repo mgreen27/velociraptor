@@ -139,7 +139,7 @@ class TextViewTab extends React.Component {
 
             if(c >= 0x20 && c<0x7f ||
                c === 10 || c === 13 || c === 9) {
-                rawdata += String.fromCharCode(intArray[i]);
+                rawdata += String.fromCodePoint(c);
             } else {
                 rawdata += ".";
             }
@@ -489,7 +489,7 @@ export default class PreviewUpload extends Component {
         }
 
         let accessor = upload.Accessor || "auto";
-        let components = this.props.upload.Components;
+        let components = this.props.upload.Components || [];
         if (_.isUndefined(components)) {
             // No components available - do our best
             let path = (this.props.upload.Path || "");
@@ -545,7 +545,7 @@ export default class PreviewUpload extends Component {
         if (_.isEmpty(uintArray)) {
             uintArray=new Uint8Array("");
         }
-        return String.fromCharCode.apply(null, uintArray.slice(0, 25));
+        return new TextDecoder().decode(uintArray.slice(0, 25));
     }
 
     render() {
@@ -611,6 +611,7 @@ const normalizeComponentList = (components, client_id, flow_id, accessor)=>{
 
     switch (components[0]) {
     case "clients":
+    case "downloads":
     case "notebooks":
     case "hunts":
         // It is a filestore path already

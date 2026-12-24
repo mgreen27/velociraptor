@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/Velocidex/yaml/v2"
 	"google.golang.org/protobuf/proto"
 	"www.velocidex.com/golang/velociraptor/artifacts/assets"
 	artifacts_proto "www.velocidex.com/golang/velociraptor/artifacts/proto"
@@ -21,6 +20,7 @@ import (
 	"www.velocidex.com/golang/velociraptor/paths/artifacts"
 	"www.velocidex.com/golang/velociraptor/services"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/yaml"
 )
 
 type RepositoryManager struct {
@@ -231,7 +231,7 @@ func (self *RepositoryManager) SetArtifactFile(
 	// Check impersonation - an artifact can only impersonate the
 	// calling user.
 	if artifact_definition.Impersonate != "" &&
-		principal != utils.GetSuperuserName(config_obj) &&
+		!utils.IsSuperuser(config_obj, principal) &&
 		!utils.UsernamesEqual(principal, artifact_definition.Impersonate) {
 		return nil, fmt.Errorf(
 			"Artifact can only impersonate calling user '%v'", principal)

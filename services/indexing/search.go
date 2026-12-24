@@ -42,6 +42,14 @@ func (self *Indexer) getVerbs() (res []string) {
 				self._verbs = append(self._verbs, operator+":")
 			}
 		}
+
+		// Attribute filters can be used in compound queries. Custom
+		// indexed metadata of the same name takes precedence.
+		for _, verb := range attribute_verbs {
+			if !utils.InString(self._verbs, verb) {
+				self._verbs = append(self._verbs, verb)
+			}
+		}
 	}
 
 	return self._verbs
@@ -169,6 +177,24 @@ func (self *Indexer) SearchClients(
 	var custom_verbs []string
 	if config_obj.Defaults != nil {
 		custom_verbs = config_obj.Defaults.IndexedClientMetadata
+	}
+
+	// Compound queries combine several terms with AND, OR and NOT.
+	if in.NameOnly {
+		if isCompoundCompletion(in.Query, custom_verbs) {
+			return self.searchCompoundNames(ctx, config_obj, in, principal)
+		}
+
+	} else {
+		compound_query, err := parseCompoundQuery(in.Query, custom_verbs)
+		if err != nil {
+			return nil, err
+		}
+
+		if compound_query != nil {
+			return self.searchCompound(
+				ctx, config_obj, in, compound_query, principal, limit)
+		}
 	}
 
 	operator, term := splitIntoOperatorAndTerms(in.Query)
@@ -305,8 +331,7 @@ func (self *Indexer) searchClientIndex(
 		}
 
 		if uint64(len(result.Items)) <= limit {
-			api_client, err := self._FastGetApiClient(ctx, self.config_obj,
-				client_id, client_info_manager)
+			api_client, err := self.FastGetApiClient(ctx, self.config_obj, client_id)
 			if err != nil {
 				total_count--
 				continue
@@ -408,8 +433,7 @@ func (self *Indexer) searchUnlabeledClients(
 		}
 
 		if uint64(len(result.Items)) <= limit {
-			api_client, err := self._FastGetApiClient(ctx, self.config_obj,
-				client_id, client_info_manager)
+			api_client, err := self.FastGetApiClient(ctx, self.config_obj, client_id)
 			if err != nil {
 				total_count--
 				continue

@@ -36,6 +36,7 @@ import (
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
 	"www.velocidex.com/golang/velociraptor/constants"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 	"www.velocidex.com/golang/velociraptor/utils/tempfile"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	"www.velocidex.com/golang/velociraptor/vql/filesystem"
@@ -68,8 +69,14 @@ type HTTPClientCache struct {
 	cache map[string]HTTPClient
 }
 
-func (self *HTTPClientCache) getCacheKey(url *url.URL) string {
-	return url.Scheme + ":" + url.Hostname()
+func (self *HTTPClientCache) getCacheKey(
+	url *url.URL, arg *HttpPluginRequest) string {
+	key := url.Scheme + ":" + url.Hostname()
+	if arg.DisableRedirects {
+		// Clients that do not follow redirects are cached separately.
+		key += ":noredirect"
+	}
+	return key
 }
 
 type HttpPluginRequest struct {
@@ -97,6 +104,8 @@ type HttpPluginRequest struct {
 	UserAgent          string              `vfilter:"optional,field=user_agent,doc=If specified, set a HTTP User-Agent."`
 	Secret             string              `vfilter:"optional,field=secret,doc=If specified, use this managed secret. The secret should be of type 'HTTP Secrets'. Alternatively specify the Url as secret://name"`
 	Files              []*ordereddict.Dict `vfilter:"optional,field=files,doc=If specified, upload these files using multipart form upload. For example [dict(file=\"My filename.txt\", path=OSPath, accessor=\"auto\"),]"`
+	DisableRedirects   bool                `vfilter:"optional,field=disable_redirects,doc=If set, do not follow redirects: return the first response (e.g. a 302 with its Location header)."`
+	Timeout            float64             `vfilter:"optional,field=timeout,doc=If set, give up on each request after this many seconds, including reading the response. By default only the client's connection timeout applies."`
 }
 
 func (self *HttpPluginRequest) GetUrl(url_obj *url.URL) *url.URL {
@@ -149,7 +158,7 @@ func (self *HTTPClientCache) GetHttpClient(
 	}
 
 	// Check the cache for an existing http client.
-	key := self.getCacheKey(url_obj)
+	key := self.getCacheKey(url_obj, arg)
 	result, pres := self.cache[key]
 	if pres {
 		return result, arg, nil
@@ -174,6 +183,7 @@ func (self *HTTPClientCache) GetHttpClient(
 			ctx:   ctx,
 			scope: scope,
 		}
+		result = maybeDisableRedirects(result, arg)
 		self.cache[key] = result
 		return result, arg, nil
 	}
@@ -208,6 +218,7 @@ func (self *HTTPClientCache) GetHttpClient(
 			ctx:   ctx,
 			scope: scope,
 		}
+		result = maybeDisableRedirects(result, arg)
 		self.cache[key] = result
 		return result, arg, nil
 	}
@@ -218,8 +229,31 @@ func (self *HTTPClientCache) GetHttpClient(
 		return nil, nil, err
 	}
 
+	result = maybeDisableRedirects(result, arg)
 	self.cache[key] = result
 	return result, arg, nil
+}
+
+// When the caller asked not to follow redirects, return a copy of the
+// client that hands back the first response instead. The copy shares
+// the transport, so connection pooling is unaffected.
+func maybeDisableRedirects(
+	client HTTPClient, arg *HttpPluginRequest) HTTPClient {
+	if !arg.DisableRedirects {
+		return client
+	}
+
+	wrapper, ok := client.(*httpClientWrapper)
+	if !ok {
+		return client
+	}
+
+	no_redirect := *wrapper
+	no_redirect.Client.CheckRedirect = func(
+		req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &no_redirect
 }
 
 func GetDefaultHTTPClient(
@@ -312,8 +346,8 @@ func (self *_HttpPlugin) Call(
 		}
 	}
 
-	if parent_arg.Chunk == 0 {
-		parent_arg.Chunk = 4 * 1024 * 1024
+	if parent_arg.Chunk <= 0 || parent_arg.Chunk > constants.MAX_MEMORY_MEDIUM {
+		parent_arg.Chunk = constants.MAX_MEMORY_MEDIUM
 	}
 
 	if parent_arg.Method == "" {
@@ -341,6 +375,10 @@ func (self *_HttpPlugin) Call(
 			return
 		}
 
+		error_reporter := func(err error) string {
+			return err.Error()
+		}
+
 		for idx, url_str := range parent_arg.Url {
 			// True if this is the last URL in the sequence - errors
 			// here will be fatal.
@@ -352,6 +390,12 @@ func (self *_HttpPlugin) Call(
 				return
 			}
 
+			if parent_arg.Secret != "" || url_obj.Scheme == "secret" {
+				error_reporter = func(err error) string {
+					return "Error"
+				}
+			}
+
 			// Create a new arg and operate on a copy. This allows the
 			// arg to be populated from the secret but not expose the
 			// secret in logging.
@@ -359,24 +403,39 @@ func (self *_HttpPlugin) Call(
 			client, arg, err := GetHttpClient(
 				ctx, config_obj, scope, parent_arg, url_obj)
 			if err != nil {
-				scope.Log("http_client: %v", err)
+				scope.Log("http_client: %v", error_reporter(err))
 				return
 			}
 
 			var req *http.Request
-			var params url.Values
+			// Maybe the url already contains some query params.
+			params := url_obj.Query()
 			if arg.Params != nil {
+				// If the arg.Params is specified, we completely
+				// overwrite the url's params because it is not clear
+				// how to safely merge them.
 				params = functions.EncodeParams(arg.Params, scope)
 			}
 			method := strings.ToUpper(arg.Method)
+
+			// The request (and reading its response) is bound to this
+			// context, so a server that accepts the connection but never
+			// answers costs at most the timeout.
+			req_ctx := ctx
+			if arg.Timeout > 0 {
+				var cancel func()
+				req_ctx, cancel = context.WithTimeout(ctx,
+					time.Duration(arg.Timeout*float64(time.Second)))
+				defer cancel()
+			}
 
 			switch method {
 			case "GET":
 				{
 					req, err = NewRequestWithContext(
-						ctx, method, arg.GetUrl(url_obj), strings.NewReader(arg.Data))
+						req_ctx, method, arg.GetUrl(url_obj), strings.NewReader(arg.Data))
 					if err != nil {
-						scope.Log("%s: %v", self.Name(), err)
+						scope.Log("%s: %v", self.Name(), error_reporter(err))
 						return
 					}
 					req.URL.RawQuery = params.Encode()
@@ -406,7 +465,7 @@ func (self *_HttpPlugin) Call(
 							mp_reader, err := GetMultiPartReader(ctx, scope,
 								arg.Files, arg.Params)
 							if err != nil {
-								scope.Log("http_client: %v", err)
+								scope.Log("http_client: %v", error_reporter(err))
 								return
 							}
 
@@ -422,9 +481,9 @@ func (self *_HttpPlugin) Call(
 					}
 
 					req, err = NewRequestWithContext(
-						ctx, method, arg.GetUrl(url_obj), reader)
+						req_ctx, method, arg.GetUrl(url_obj), reader)
 					if err != nil {
-						scope.Log("%s: %v", self.Name(), err)
+						scope.Log("%s: %v", self.Name(), error_reporter(err))
 						return
 					}
 				}
@@ -469,11 +528,13 @@ func (self *_HttpPlugin) Call(
 			if err != nil {
 				// Try for the next url in the sequence
 				if !last_chance {
-					scope.Log("Failed %v: %v - trying next Url", url_str, err)
+					scope.Log("Failed %v: %v - trying next Url",
+						url_str, error_reporter(err))
 					continue
 				}
 
-				scope.Log("http_client: Error %v while fetching %v", err, url_str)
+				scope.Log("http_client: Error %v while fetching %v",
+					error_reporter(err), url_str)
 
 				select {
 				case <-ctx.Done():
@@ -482,7 +543,7 @@ func (self *_HttpPlugin) Call(
 				case output_chan <- &_HttpPluginResponse{
 					Url:      url_str,
 					Response: 500,
-					Content:  err.Error()}:
+					Content:  error_reporter(err)}:
 				}
 				return
 			}
@@ -502,7 +563,9 @@ func (self *_HttpPlugin) Call(
 			}
 
 			if arg.TempfileExtension != "" {
-				tmpfile, err := tempfile.CreateTemp("tmp*" + arg.TempfileExtension)
+				principal := vql_subsystem.GetPrincipal(scope)
+				tmpfile, err := tempfile.TempFileForPrincipal(
+					"tmp*"+arg.TempfileExtension, principal)
 				if err != nil {
 					scope.Log("http_client: %v", err)
 					return
@@ -552,7 +615,7 @@ func (self *_HttpPlugin) Call(
 				return
 			}
 
-			buf := make([]byte, arg.Chunk)
+			buf, err := allocs.MakeByteSlice(arg.Chunk, constants.MAX_MEMORY_MEDIUM)
 			for {
 				n, err := io.ReadFull(http_resp.Body, buf)
 				if n > 0 {
@@ -596,7 +659,7 @@ func (self _HttpPlugin) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vf
 		Name:    self.Name(),
 		Doc:     "Make a http request.",
 		ArgType: type_map.AddType(scope, &HttpPluginRequest{}),
-		Version: 3,
+		Version: 5,
 		Metadata: vql_subsystem.VQLMetadata().Permissions(
 			acls.NETWORK).Build(),
 	}

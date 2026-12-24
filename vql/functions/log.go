@@ -121,7 +121,8 @@ func (self *LogFunction) ShouldMessageBeSuppressed(
 		log_cache = &logCache{
 			lru: ttlcache.NewCache(),
 		}
-		log_cache.lru.SetTTL(time.Hour)
+
+		_ = log_cache.lru.SetTTL(time.Hour)
 		log_cache.lru.SetCacheSizeLimit(100)
 
 		err := vql_subsystem.GetRootScope(scope).AddDestructor(func() {
@@ -172,10 +173,11 @@ func (self *LogFunction) ShouldMessageBeSuppressed(
 
 func (self LogFunction) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "log",
-		Doc:     "Log the message.",
-		ArgType: type_map.AddType(scope, &LogFunctionArgs{}),
-		Version: 2,
+		Name:     "log",
+		Doc:      "Log the message.",
+		ArgType:  type_map.AddType(scope, &LogFunctionArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
+		Version:  2,
 	}
 }
 

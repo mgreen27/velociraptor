@@ -44,8 +44,10 @@ func (self *SanityChecks) CheckSecuritySettings(
 		}
 	}
 
+	// Always use case insensitive deny paths - it is better to be
+	// overly cautious in rejecting paths.
 	if len(config_obj.Security.DeniedFileAccessorPrefix) > 0 {
-		denied_tree = utils.NewPrefixTree(case_insensitive)
+		denied_tree = utils.NewPrefixTree(utils.CaseInsensitivePrefix)
 		for _, denied := range config_obj.Security.DeniedFileAccessorPrefix {
 			full_path, err := accessors.NewNativePath(denied)
 			if err != nil {
@@ -65,7 +67,7 @@ func (self *SanityChecks) CheckSecuritySettings(
 
 	// Load default set of FS accessor prefixes
 	if len(config_obj.Security.AllowedFsAccessorPrefix) > 0 {
-		allowed_tree = utils.NewPrefixTree(false)
+		allowed_tree = utils.NewPrefixTree(case_insensitive)
 		for _, allowed := range config_obj.Security.AllowedFsAccessorPrefix {
 			full_path, err := accessors.NewFileStorePath(allowed)
 			if err != nil {
@@ -86,10 +88,12 @@ func (self *SanityChecks) CheckSecuritySettings(
 			"orgs",
 			"secrets",
 			"users",
+			"clients/server/metadata",
 		}
 	}
 
-	denied_tree = utils.NewPrefixTree(false)
+	// Always use case insensitive deny prefixes.
+	denied_tree = utils.NewPrefixTree(utils.CaseInsensitivePrefix)
 	for _, denied := range denied_prefixes {
 		full_path, err := accessors.NewFileStorePath(denied)
 		if err != nil {

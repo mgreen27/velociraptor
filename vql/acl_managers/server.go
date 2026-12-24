@@ -21,6 +21,11 @@ var (
 type ServerACLManager struct {
 	principal string
 
+	// The original identity. If the identify was switched using the
+	// query() plugin, we retain the original principal for some
+	// further ACL decisions.
+	original_principal string
+
 	// Cache principal's token for each org_id
 	mu         sync.Mutex
 	config_obj *config_proto.Config
@@ -29,6 +34,10 @@ type ServerACLManager struct {
 
 func (self *ServerACLManager) GetPrincipal() string {
 	return self.principal
+}
+
+func (self *ServerACLManager) GetOriginalPrincipal() string {
+	return self.original_principal
 }
 
 // Check against the lockdown token if available. If there is no
@@ -76,7 +85,7 @@ func (self *ServerACLManager) CheckAccess(
 	self.mu.Unlock()
 
 	// If the principal is the super user we allow them everything.
-	if self.principal == utils.GetSuperuserName(config_obj) {
+	if utils.IsSuperuser(config_obj, self.original_principal) {
 		return true, nil
 	}
 
@@ -89,16 +98,28 @@ func (self *ServerACLManager) CheckAccess(
 
 	for _, permission := range permissions {
 		// The ORG_ADMIN permission is only meaningful when evaluated
-		// against the root org.
+		// against the root org. It can not be transferred via
+		// impersonation.
 		if permission == acls.ORG_ADMIN {
-			root_policy, err := self.GetPolicyInOrg(services.ROOT_ORG_ID)
+			org_manager, err := services.GetOrgManager()
+			if err != nil {
+				return false, err
+			}
+
+			root_config_obj, err := org_manager.GetOrgConfig(services.ROOT_ORG_ID)
+			if err != nil {
+				return false, err
+			}
+
+			root_policy, err := services.GetEffectivePolicy(
+				root_config_obj, self.original_principal)
 			if err != nil {
 				return false, acls.PermissionDenied
 			}
 
-			ok, err := services.CheckAccessWithToken(root_policy, permission)
+			ok, err := services.CheckAccessWithToken(root_policy, acls.ORG_ADMIN)
 			if !ok || err != nil {
-				return false, err
+				return false, acls.PermissionDenied
 			}
 			continue
 		}
@@ -106,7 +127,7 @@ func (self *ServerACLManager) CheckAccess(
 		// Other permissions are checked against the calling org.
 		ok, err := services.CheckAccessWithToken(policy, permission)
 		if !ok || err != nil {
-			return false, err
+			return false, acls.PermissionDenied
 		}
 	}
 
@@ -150,6 +171,19 @@ func (self *ServerACLManager) CheckAccessInOrg(
 		return false, err
 	}
 	for _, permission := range permissions {
+		// ORG_ADMIN is only meaningful in the root org.
+		if permission == acls.ORG_ADMIN {
+			policy, err = self.GetPolicyInOrg(services.ROOT_ORG_ID)
+			if err != nil {
+				return false, err
+			}
+
+			ok, err := services.CheckAccessWithToken(policy, acls.ORG_ADMIN)
+			if !ok || err != nil {
+				return ok, err
+			}
+			continue
+		}
 		ok, err := services.CheckAccessWithToken(policy, permission)
 		if !ok || err != nil {
 			return ok, err
@@ -157,14 +191,6 @@ func (self *ServerACLManager) CheckAccessInOrg(
 	}
 
 	return true, nil
-}
-
-// NOOP because we always use the same token for all comparisons.
-func (self *ServerACLManager) SwitchDefaultOrg(config_obj *config_proto.Config) {
-	self.mu.Lock()
-	defer self.mu.Unlock()
-
-	self.config_obj = config_obj
 }
 
 func (self *ServerACLManager) CheckAccessWithArgs(
@@ -186,8 +212,20 @@ func NewServerACLManager(
 	config_obj *config_proto.Config,
 	principal string) vql_subsystem.ACLManager {
 	return &ServerACLManager{
-		principal:  principal,
-		config_obj: config_obj,
-		TokenCache: make(map[string]*acl_proto.ApiClientACL),
+		principal:          principal,
+		original_principal: principal,
+		config_obj:         config_obj,
+		TokenCache:         make(map[string]*acl_proto.ApiClientACL),
+	}
+}
+
+func NewDelegatedServerACLManager(
+	config_obj *config_proto.Config,
+	original_principal, principal string) vql_subsystem.ACLManager {
+	return &ServerACLManager{
+		principal:          principal,
+		original_principal: original_principal,
+		config_obj:         config_obj,
+		TokenCache:         make(map[string]*acl_proto.ApiClientACL),
 	}
 }

@@ -114,7 +114,6 @@ Output: [
    ]
   },
   "effective_policy": {
-   "any_query": true,
    "read_results": true,
    "label_clients": true,
    "collect_client": true,
@@ -125,7 +124,6 @@ Output: [
    "server_artifact_writer": true,
    "execve": true,
    "notebook_editor": true,
-   "impersonation": true,
    "server_admin": true,
    "filesystem_read": true,
    "filesystem_write": true,
@@ -187,7 +185,6 @@ Output: [
    ]
   },
   "effective_policy": {
-   "any_query": true,
    "read_results": true,
    "label_clients": true,
    "collect_client": true,
@@ -198,7 +195,6 @@ Output: [
    "server_artifact_writer": true,
    "execve": true,
    "notebook_editor": true,
-   "impersonation": true,
    "server_admin": true,
    "filesystem_read": true,
    "filesystem_write": true,
@@ -234,7 +230,7 @@ Output: [
 Query: SELECT * FROM test_read_logs() WHERE Log =~ "User not found" AND NOT Log =~ "SELECT"
 Output: [
  {
-  "Log": "Velociraptor: user_grant: User not found: TestUserNotThere\n"
+  "Log": "user_grant: User not found: TestUserNotThere"
  }
 ]
 
@@ -252,7 +248,7 @@ Output: [
 Query: SELECT * FROM test_read_logs() WHERE Log =~ "Username is reserved" AND NOT Log =~ "SELECT"
 Output: [
  {
-  "Log": "Velociraptor: user_create: Username is reserved: VelociraptorServer\n"
+  "Log": "user_create: Username is reserved: VelociraptorServer"
  }
 ]
 

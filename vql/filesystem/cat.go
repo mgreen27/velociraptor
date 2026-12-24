@@ -7,10 +7,11 @@ import (
 	"time"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/go-errors/errors"
 	"www.velocidex.com/golang/velociraptor/accessors"
 	"www.velocidex.com/golang/velociraptor/acls"
+	"www.velocidex.com/golang/velociraptor/constants"
 	"www.velocidex.com/golang/velociraptor/utils"
+	"www.velocidex.com/golang/velociraptor/utils/allocs"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	vfilter "www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -42,7 +43,7 @@ func (self CatPlugin) Call(
 			return
 		}
 
-		if arg.Chunk == 0 {
+		if arg.Chunk <= 0 {
 			arg.Chunk = 4 * 1024 * 1024
 		}
 
@@ -52,6 +53,12 @@ func (self CatPlugin) Call(
 		}
 
 		accessor, err := accessors.GetAccessor(arg.Accessor, scope)
+		if err != nil {
+			scope.Log("cat: %v", err)
+			return
+		}
+
+		err = vql_subsystem.CheckAccess(scope, acls.FILESYSTEM_READ)
 		if err != nil {
 			scope.Log("cat: %v", err)
 			return
@@ -86,13 +93,17 @@ func (self CatPlugin) Call(
 		}
 
 		for {
-			buffer := make([]byte, arg.Chunk)
+			buffer, err := allocs.MakeByteSlice(arg.Chunk, constants.MAX_MEMORY_MEDIUM)
+			if err != nil {
+				scope.Log("cat: %v", err)
+				return
+			}
 			n, err := fd.Read(buffer)
-			if errors.Is(err, io.EOF) || n == 0 {
+			if n == 0 {
 				return
 			}
 
-			if err != nil {
+			if err != nil && err != io.EOF {
 				scope.Log("cat: %v", err)
 				return
 			}

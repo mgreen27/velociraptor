@@ -31,16 +31,17 @@ func (self *UnhexFunction) Call(ctx context.Context,
 	}
 
 	// Strip all spaces
-	str := strings.Replace(arg.String, " ", "", -1)
+	str := strings.ReplaceAll(arg.String, " ", "")
 	res, _ := hex.DecodeString(strings.TrimPrefix(str, "0x"))
 	return string(res)
 }
 
 func (self UnhexFunction) Info(scope vfilter.Scope, type_map *vfilter.TypeMap) *vfilter.FunctionInfo {
 	return &vfilter.FunctionInfo{
-		Name:    "unhex",
-		Doc:     "Apply hex decoding to the string.",
-		ArgType: type_map.AddType(scope, &UnhexFunctionArgs{}),
+		Name:     "unhex",
+		Doc:      "Apply hex decoding to the string.",
+		ArgType:  type_map.AddType(scope, &UnhexFunctionArgs{}),
+		Metadata: vql_subsystem.VQLMetadata().Build(),
 	}
 }
 

@@ -36,6 +36,7 @@ import (
 	"github.com/Velocidex/ordereddict"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"google.golang.org/protobuf/proto"
 	actions_proto "www.velocidex.com/golang/velociraptor/actions/proto"
 	api_proto "www.velocidex.com/golang/velociraptor/api/proto"
 	config_proto "www.velocidex.com/golang/velociraptor/config/proto"
@@ -115,18 +116,27 @@ func (self *Store) Modify(
 	modifier func(client_info *services.ClientInfo) (
 		*services.ClientInfo, error)) error {
 
-	// The server record can not be modified anyway
+	// The server record can not be modified anyway so just use a
+	// temporary record.
 	if client_id == constants.VELOCIRAPTOR_SERVER_CLIENT_ID {
-		return nil
+		_, err := modifier(&services.ClientInfo{
+			ClientInfo: &actions_proto.ClientInfo{
+				ClientId: constants.VELOCIRAPTOR_SERVER_CLIENT_ID,
+			},
+		})
+		return err
 	}
 
 	self.mu.Lock()
 	record, pres := self.data[client_id]
+	self.mu.Unlock()
+
+	// Send a nil into the callback to indicate the record is not
+	// found, but do not store anything.
 	if !pres {
 		record = self.newClientRecord(nil)
-		self.data[client_id] = record
+		return record.Modify(client_id, modifier)
 	}
-	self.mu.Unlock()
 
 	// Write the modified record to the LRU
 	return record.Modify(client_id, modifier)
@@ -164,8 +174,11 @@ func (self *Store) GetRecord(client_id string) (*actions_proto.ClientInfo, error
 func (self *Store) SetRecord(
 	config_obj *config_proto.Config,
 	record *actions_proto.ClientInfo) error {
+
+	copy := proto.Clone(record).(*actions_proto.ClientInfo)
+
 	self.mu.Lock()
-	self.data[record.ClientId] = self.newClientRecord(record)
+	self.data[record.ClientId] = self.newClientRecord(copy)
 	self._SetDirty()
 	self.mu.Unlock()
 
@@ -361,10 +374,10 @@ func (self *Store) SaveSnapshot(
 	}
 
 	file_store_factory := file_store.GetFileStore(config_obj)
-	writer, err := result_sets.NewResultSetWriter(
+	writer, err := result_sets.NewAtomicResultSetWriter(
 		file_store_factory, paths.CLIENTS_INFO_SNAPSHOT,
 		json.DefaultEncOpts(),
-		completion, result_sets.TruncateMode)
+		completion)
 	if err != nil {
 		return err
 	}
@@ -484,7 +497,9 @@ func (self *Store) LoadSnapshotFromLegacyData(
 	logger.Debug("<green>ClientInfo Manager</> Rebuilt %v clients from Legacy data.", count)
 
 	// Save the data for next time.
-	return self.SaveSnapshot(ctx, config_obj, !SYNC_UPDATE)
+	timed_ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return self.SaveSnapshot(timed_ctx, config_obj, !SYNC_UPDATE)
 }
 
 func NewStorage(uuid int64, config_obj *config_proto.Config) *Store {

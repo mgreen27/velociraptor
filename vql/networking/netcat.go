@@ -2,12 +2,14 @@ package networking
 
 import (
 	"context"
+	"io"
 	"net"
 	"strings"
 	"time"
 
 	"github.com/Velocidex/ordereddict"
 	"www.velocidex.com/golang/velociraptor/acls"
+	"www.velocidex.com/golang/velociraptor/constants"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	vfilter "www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -96,19 +98,19 @@ func (self NetcatPlugin) connectOnce(
 	}
 
 	chunk_size := arg.Chunk
-	if chunk_size == 0 {
-		chunk_size = 64 * 1024
+	if chunk_size <= 0 {
+		chunk_size = constants.MAX_MEMORY_SMALL
 	}
 
-	if chunk_size > 10*1024*1024 {
-		chunk_size = 10 * 1024 * 1024
+	if chunk_size > constants.MAX_MEMORY_MEDIUM {
+		chunk_size = constants.MAX_MEMORY_MEDIUM
 	}
 
 	buf := make([]byte, chunk_size)
 	offset := 0
 	for {
 		n, err := conn.Read(buf[offset:])
-		if err != nil {
+		if err != nil && err != io.EOF {
 			return
 		}
 

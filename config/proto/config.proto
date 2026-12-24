@@ -415,6 +415,11 @@ message ApiClientConfig {
                "Generated from the 'velociraptor config api_client' command."
         }];
 
+    // The fingerprint calculated from client_cert above. This field
+    // is just a helpful reminder in the api config file - we dont
+    // really use it.
+    string client_cert_fingerprint = 8;
+
     string client_private_key = 3 [(sem_type) = {
             description: "Private key to go with the client_cert.",
         }];
@@ -423,6 +428,8 @@ message ApiClientConfig {
             description: "Location where the api endpoint will be available.",
         }];
 
+    // The name in the certificate. This field is just a helpful
+    // reminder in the api config file - we dont really use it.
     string name = 5 [(sem_type) = {
             description: "The CommonName for this API client.",
         }];
@@ -831,6 +838,16 @@ message FrontendResourceControl {
     // log messages before forwarding them to the server (default 600
     // second).
     uint64 default_monitoring_log_batch_time = 32;
+
+    // The maximum bytes a collection may upload when neither the
+    // request nor its artifacts set a limit (default 1gb).
+    uint64 default_max_upload_bytes = 37;
+
+    // The timeout in seconds of each artifact in a collection when
+    // neither the request nor the artifact sets one (default 600
+    // seconds, applied by the client). Event queries are not
+    // affected.
+    uint64 default_collection_timeout = 38;
 
     // Disables file buffering for event queues. This may result in
     // poor performance under load.
@@ -1383,6 +1400,10 @@ message Defaults {
     // record though. Enabling this will also write them to disk.
     bool write_internal_events = 53;
 
+    // The temporary directory to set. This overrides the
+    // Client.tempdir_* settings and can also apply to the server.
+    string tempdir = 61;
+
     // DEPRECATED: The below are deprecated and will be moved by the
     // upgrade code.
     repeated string allowed_plugins = 10;
@@ -1576,6 +1597,13 @@ message Security {
     // are accepted. By default a regex is not specified, meaning that
     // clients may not label themselves.
     string client_self_labels_regex = 62;
+
+    // Recent versions of Velociraptor pin API client certificates by
+    // recording their fingerprint in the user record. This allows
+    // those certificates to be easily rotated - Velociraptor will
+    // reject older certificates if the certificate was reissued. This
+    // setting disables this pinning - not recommended to set!
+    bool disable_api_certificate_pinning = 63;
 }
 
 

@@ -636,6 +636,37 @@ func (self *ServerTestSuite) TestMonitoring() {
 	assert.Equal(self.T(), 1, rows)
 }
 
+// The periodic Server.Internal.ClientInfo update sets the client
+// version in the client record.
+func (self *ServerTestSuite) TestClientInfoUpdatesVersion() {
+	runner := flows.NewFlowRunner(self.Ctx, self.ConfigObj)
+	err := runner.ProcessSingleMessage(self.Ctx,
+		&crypto_proto.VeloMessage{
+			Source:    self.client_id,
+			SessionId: constants.MONITORING_WELL_KNOWN_FLOW,
+			VQLResponse: &actions_proto.VQLResponse{
+				// Same field names the client sends (http_comms/comms.go).
+				JSONLResponse: `{"hostname": "host1", "client_version": "0.78.0", "build_time": "2026-12-01T00:00:00Z", "build_url": "https://example.com/build/1"}` + "\n",
+				TotalRows:     1,
+				Query: &actions_proto.VQLRequest{
+					Name: "Server.Internal.ClientInfo",
+				},
+			},
+		})
+	assert.NoError(self.T(), err)
+	runner.Close(self.Ctx)
+
+	client_info_manager, err := services.GetClientInfoManager(self.ConfigObj)
+	assert.NoError(self.T(), err)
+
+	client_info, err := client_info_manager.Get(self.Ctx, self.client_id)
+	assert.NoError(self.T(), err)
+	assert.Equal(self.T(), "host1", client_info.Hostname)
+	assert.Equal(self.T(), "0.78.0", client_info.ClientVersion)
+	assert.Equal(self.T(), "2026-12-01T00:00:00Z", client_info.BuildTime)
+	assert.Equal(self.T(), "https://example.com/build/1", client_info.BuildUrl)
+}
+
 // Sending the message to a well known flow is rejected depending on
 // the flow.
 func (self *ServerTestSuite) TestMonitoringWellKnownFlow() {
@@ -1102,6 +1133,45 @@ func (self *ServerTestSuite) TestCompressedVQLResponse() {
 }
 
 // Test VQLResponse are written correctly.
+func (self *ServerTestSuite) TestInvalidCompressedVQLResponse() {
+	t := self.T()
+
+	// Schedule a flow in the database.
+	flow_id, err := self.createArtifactCollection()
+	require.NoError(t, err)
+
+	jsonl_response := fmt.Sprintf(
+		"{\"ClientId\": \"%s\", \"Column1\": \"Foo\"}\n", self.client_id)
+
+	compressed_jsonl, err := utils.Compress([]byte(jsonl_response))
+	assert.NoError(self.T(), err)
+
+	// Emulate a response from this flow.
+	runner := flows.NewFlowRunner(self.Ctx, self.ConfigObj)
+	err = runner.ProcessSingleMessage(self.Ctx,
+		&crypto_proto.VeloMessage{
+			Source:    self.client_id,
+			SessionId: flow_id,
+			RequestId: constants.ProcessVQLResponses,
+			VQLResponse: &actions_proto.VQLResponse{
+				Columns:                []string{"ClientId", "Column1"},
+				CompressedJsonResponse: compressed_jsonl,
+				UncompressedSize:       0xFFF,
+				TotalRows:              1,
+				Query: &actions_proto.VQLRequest{
+					Name: "Generic.Client.Info",
+				},
+				ByteOffset: 0xFFFFFFFFFFFFFF00,
+			},
+		})
+
+	// Rejects unreasonably large ByteOffset.
+	assert.Error(self.T(), err)
+	assert.ErrorContains(self.T(), err, "MemoryError")
+	runner.Close(self.Ctx)
+}
+
+// Test VQLResponse are written correctly.
 func (self *ServerTestSuite) TestInvalidVQLResponse() {
 	t := self.T()
 
@@ -1426,6 +1496,138 @@ func (self *ServerTestSuite) TestCancellation() {
 
 	require.Equal(self.T(), flows_proto.ArtifactCollectorContext_ERROR,
 		collection_context.State)
+}
+
+// reportStats sends a client status for the flow, as the client
+// would, and waits until the server reports the wanted state.
+func (self *ServerTestSuite) reportStats(flow_id string,
+	want flows_proto.ArtifactCollectorContext_State,
+	stats ...*crypto_proto.VeloStatus) {
+	runner := flows.NewFlowRunner(self.Ctx, self.ConfigObj)
+	defer runner.Close(self.Ctx)
+
+	assert.NoError(self.T(), runner.ProcessSingleMessage(self.Ctx,
+		&crypto_proto.VeloMessage{
+			Source:    self.client_id,
+			SessionId: flow_id,
+			RequestId: constants.ProcessVQLResponses,
+			FlowStats: &crypto_proto.FlowStats{QueryStatus: stats},
+		}))
+
+	launcher, err := services.GetLauncher(self.ConfigObj)
+	require.NoError(self.T(), err)
+	vtesting.WaitUntil(5*time.Second, self.T(), func() bool {
+		details, err := launcher.GetFlowDetails(
+			self.Ctx, self.ConfigObj, services.GetFlowOptions{},
+			self.client_id, flow_id)
+		require.NoError(self.T(), err)
+		return details.Context.State == want
+	})
+}
+
+// cancelAndCheck cancels the flow and checks that the client is
+// still sent a cancel message for it; it returns the flow's details
+// afterwards.
+func (self *ServerTestSuite) cancelAndCheck(flow_id string) *api_proto.FlowDetails {
+	t := self.T()
+	launcher, err := services.GetLauncher(self.ConfigObj)
+	require.NoError(t, err)
+
+	response, err := launcher.CancelFlow(self.Ctx,
+		self.ConfigObj, self.client_id, flow_id, "username")
+	require.NoError(t, err)
+	require.Equal(t, flow_id, response.FlowId)
+
+	client_info_manager, err := services.GetClientInfoManager(self.ConfigObj)
+	require.NoError(t, err)
+	vtesting.WaitUntil(time.Second, t, func() bool {
+		tasks, err := client_info_manager.PeekClientTasks(self.Ctx, self.client_id)
+		require.NoError(t, err)
+		return len(tasks) == 1 && tasks[0].SessionId == flow_id &&
+			tasks[0].Cancel != nil
+	})
+
+	details, err := launcher.GetFlowDetails(
+		self.Ctx, self.ConfigObj, services.GetFlowOptions{},
+		self.client_id, flow_id)
+	require.NoError(t, err)
+	return details
+}
+
+// Cancelling a flow that has finished must not turn its complete
+// result into an error. This is also what happens when the client
+// finishes the flow just before the cancel arrives: the state is
+// worked out from the client's latest stats, so the flow already
+// reads as finished.
+func (self *ServerTestSuite) TestCancellingAFinishedFlowKeepsItsResult() {
+	flow_id, err := self.createArtifactCollection()
+	require.NoError(self.T(), err)
+
+	self.reportStats(flow_id, flows_proto.ArtifactCollectorContext_FINISHED,
+		&crypto_proto.VeloStatus{Status: crypto_proto.VeloStatus_OK, QueryId: 1},
+		&crypto_proto.VeloStatus{Status: crypto_proto.VeloStatus_OK, QueryId: 2})
+
+	details := self.cancelAndCheck(flow_id)
+	assert.Equal(self.T(), flows_proto.ArtifactCollectorContext_FINISHED,
+		details.Context.State)
+	assert.NotContains(self.T(), details.Context.Status, "Cancelled")
+}
+
+// A flow is marked as an error as soon as one query fails, while its
+// other queries may still be running on the client. Cancelling it
+// must still work: it is marked cancelled, and the client is told to
+// stop the rest.
+func (self *ServerTestSuite) TestCancellingAPartlyFailedFlow() {
+	flow_id, err := self.createArtifactCollection()
+	require.NoError(self.T(), err)
+
+	// If the flow still has some flows outstanding, then we mark it
+	// as cancelled because the cancellation applies to the other
+	// queries.
+	self.reportStats(flow_id, flows_proto.ArtifactCollectorContext_ERROR,
+		&crypto_proto.VeloStatus{Status: crypto_proto.VeloStatus_GENERIC_ERROR,
+			ErrorMessage: "Error generated", QueryId: 1},
+		&crypto_proto.VeloStatus{Status: crypto_proto.VeloStatus_PROGRESS, QueryId: 2})
+
+	details := self.cancelAndCheck(flow_id)
+	assert.Equal(self.T(), flows_proto.ArtifactCollectorContext_ERROR,
+		details.Context.State)
+	assert.Equal(self.T(), "Cancelled by username: Error generated",
+		details.Context.Status)
+
+	// Cancelling again does not modify the status
+	details = self.cancelAndCheck(flow_id)
+	assert.Equal(self.T(), flows_proto.ArtifactCollectorContext_ERROR,
+		details.Context.State)
+	assert.Equal(self.T(), "Cancelled by username: Error generated",
+		details.Context.Status)
+
+	// Clear any outstanding tasks for the client.
+	client_info_manager, err := services.GetClientInfoManager(self.ConfigObj)
+	assert.NoError(self.T(), err)
+
+	_, err = client_info_manager.GetClientTasks(self.Ctx, self.client_id)
+	assert.NoError(self.T(), err)
+
+	// Create a second flow but this time it is complete - all queries
+	// have a final result (ERROR and OK)
+	flow_id2, err := self.createArtifactCollection()
+	require.NoError(self.T(), err)
+
+	// If the flow is complete, then cancelling it has no effect -
+	// although a cancel message is still sent.
+	self.reportStats(flow_id2, flows_proto.ArtifactCollectorContext_ERROR,
+		&crypto_proto.VeloStatus{
+			Status:       crypto_proto.VeloStatus_GENERIC_ERROR,
+			ErrorMessage: "Error generated", QueryId: 1},
+		&crypto_proto.VeloStatus{
+			Status: crypto_proto.VeloStatus_OK, QueryId: 2})
+
+	// The original error is unchanged
+	details = self.cancelAndCheck(flow_id2)
+	assert.Equal(self.T(), flows_proto.ArtifactCollectorContext_ERROR,
+		details.Context.State)
+	assert.Equal(self.T(), "Error generated", details.Context.Status)
 }
 
 // Test an unknown flow. What happens when the server receives a

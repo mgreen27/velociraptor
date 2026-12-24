@@ -17,7 +17,7 @@ golden:
 	./output/velociraptor -v --config artifacts/testdata/windows/test.config.yaml golden artifacts/testdata/server/testcases/ --env srcDir=`pwd` --filter=${GOLDEN}
 
 debug_golden:
-	dlv debug --init ./scripts/dlv.init --build-flags="-tags 'velomain server_vql extras'" ./bin/ -- --config artifacts/testdata/windows/test.config.yaml golden artifacts/testdata/server/testcases/ --env srcDir=`pwd` --disable_alarm -v --debug --filter=${GOLDEN}
+	direnv deny && dlv debug --init ./scripts/dlv.init --build-flags="-tags 'velomain server_vql extras'" ./bin/ -- --config artifacts/testdata/windows/test.config.yaml golden artifacts/testdata/server/testcases/ --env srcDir=`pwd` --disable_alarm -v --debug --filter=${GOLDEN}
 
 references:
 	./output/velociraptor vql export docs/references/vql.yaml > docs/references/vql.yaml.tmp
@@ -76,6 +76,9 @@ windows:
 windows_bare:
 	go run make.go -v windowsBare
 
+windows_dev:
+	go run make.go -v windowsDev
+
 # A 32 bit windows binary.
 windowsx86:
 	go run make.go -v windowsx86
@@ -110,13 +113,16 @@ generate:
 	go generate ./api/mock/
 
 check:
-	staticcheck ./...
+	staticcheck -tags "velomain server_vql extras" ./...
 
 check_versions:
 	python3 -X utf8 ./scripts/check_versions.py 3
 
+check_perms:
+	./output/velociraptor-v0.77.5-linux-amd64 perm_check
+
 debug:
-	dlv debug --init ./scripts/dlv.init --wd=. --build-flags="-tags 'velomain server_vql extras'" ./bin/ -- frontend --disable-panic-guard -v --debug
+	direnv deny && dlv debug --init ./scripts/dlv.init --wd=. --build-flags="-tags 'velomain server_vql extras'" ./bin/ -- frontend --disable-panic-guard -v --debug
 
 debug_minion:
 	dlv debug --init ./scripts/dlv.init --wd=. --build-flags="-tags 'velomain server_vql extras'" ./bin/ -- frontend --disable-panic-guard -v --debug --minion --config.frontend-bind-port 8005 --debug_port 6061
@@ -142,7 +148,7 @@ translations:
 	python3 ./scripts/find_i8n_translations.py ./gui/velociraptor/src/components/i8n/
 
 config_check:
-	go run -tags config_check ./docs/references/sample_config/main.go ./docs/references/server.config.yaml
+	go -C ./docs/references/sample_config run -tags config_check ./main.go ../server.config.yaml
 
 deadcode:
 	go run make.go -v deadcode

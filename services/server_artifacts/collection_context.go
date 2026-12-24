@@ -3,7 +3,6 @@ package server_artifacts
 import (
 	"context"
 	"fmt"
-	"log"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -214,7 +213,9 @@ func (self *contextManager) GetContext() *flows_proto.ArtifactCollectorContext {
 
 // Starts a go routine which saves the context state so the GUI can
 // monitor progress.
-func (self *contextManager) StartRefresh() {
+func (self *contextManager) StartRefresh(wg *sync.WaitGroup) {
+	defer wg.Done()
+
 	for {
 		select {
 		case <-self.sub_ctx.Done():
@@ -315,7 +316,7 @@ func (self *contextManager) Cancel(
 		self.wg.Wait()
 
 		// Now mark the flow as errored.
-		CancelFlow(ctx, config_obj, flow_id, principal)
+		_ = CancelFlow(ctx, config_obj, flow_id, principal)
 	}()
 
 	return nil
@@ -361,7 +362,7 @@ func (self *contextManager) maybeSendCompletionMessage(ctx context.Context) {
 		func() {
 			// Make sure the flow completion event happens **after**
 			// the flow is written.
-			flows.SendFlowCompletion(ctx, self.config_obj, flow_context)
+			_ = flows.SendFlowCompletion(ctx, self.config_obj, flow_context)
 		})
 	if err != nil {
 		logger := logging.GetLogger(self.config_obj, &logging.FrontendComponent)
@@ -457,7 +458,7 @@ func (self *contextManager) runQuery(
 		// Run this query on behalf of the caller so they are
 		// subject to ACL checks
 		ACLManager: acl_managers.NewServerACLManager(self.config_obj, effective_principal),
-		Logger:     log.New(query_context.Logger(), "", 0),
+		Logger:     query_context.Logger(),
 	})
 	defer scope.Close()
 
@@ -649,7 +650,10 @@ func CancelFlow(
 
 	// Send notification if needed
 	if !collection_context.UserNotified {
-		flows.SendFlowCompletion(ctx, config_obj, collection_context)
+		err = flows.SendFlowCompletion(ctx, config_obj, collection_context)
+		if err != nil {
+			return err
+		}
 	}
 
 	err = launcher.Storage().WriteFlow(
@@ -663,7 +667,10 @@ func CancelFlow(
 
 	// Send notification if needed
 	if !collection_context.UserNotified {
-		flows.SendFlowCompletion(ctx, config_obj, collection_context)
+		err = flows.SendFlowCompletion(ctx, config_obj, collection_context)
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
