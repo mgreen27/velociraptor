@@ -28,6 +28,8 @@ for line in open(sys.argv[1], encoding="utf8", errors="replace"):
             result[pkg] = action
 
 ran = {p: t for p, t in elapsed.items() if result[p] != "skip"}
+cached = [p for p in ran if any("(cached)" in o for o in output[(p, None)])]
+print("packages reused from the test cache: %d of %d" % (len(cached), len(ran)))
 print("packages with tests: %d, sum of package time %.1fs" % (len(ran), sum(ran.values())))
 print("tests: %d pass, %d fail, %d skip" % tuple(
     sum(1 for a, _ in tests.values() if a == k) for k in ("pass", "fail", "skip")))

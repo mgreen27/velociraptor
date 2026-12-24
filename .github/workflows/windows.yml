@@ -1,104 +1,60 @@
-# Timing experiments for the test infrastructure review. Runs only when
-# started by hand, and only on this branch.
+# Timing experiments for the test infrastructure review, second round. Runs
+# only when started by hand, and only on this branch.
 name: Windows Test
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: seed
+        options: [seed, warm]
 
 permissions:
   contents: read
 
-jobs:
-  unit:
-    name: unit ${{ matrix.name }}
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: "C p2 control", drive: C, p: 2, flags: "" }
-          - { name: "C p4", drive: C, p: 4, flags: "" }
-          - { name: "D p4", drive: D, p: 4, flags: "" }
-          - { name: "D p4 stripped", drive: D, p: 4, flags: "-vet=off -ldflags=-s" }
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-        with:
-          go-version: "^1.27.2"
-          cache: false
-      - name: Put the Go caches on D
-        if: matrix.drive == 'D'
-        shell: bash
-        run: |
-          mkdir -p /d/go/cache /d/go/mod /d/go/tmp
-          echo 'GOCACHE=D:\go\cache' >> $GITHUB_ENV
-          echo 'GOMODCACHE=D:\go\mod' >> $GITHUB_ENV
-          echo 'GOTMPDIR=D:\go\tmp' >> $GITHUB_ENV
-      - name: Configure test environment
-        shell: cmd
-        run: |
-          subst X: %CD%
-          mkdir "C:\Program Files\Velociraptor"
-          mkdir c:\tmp
-      - name: Assets
-        shell: bash
-        run: |
-          mkdir -p gui/velociraptor/build
-          time go run make.go -v BasicAssets
-      - name: Compile unit tests
-        shell: bash
-        run: |
-          go env GOCACHE GOMODCACHE GOTMPDIR
-          time go test -short -run '^$' ${{ matrix.flags }} -tags "velomain server_vql" -p ${{ matrix.p }} ./... > compile.log 2>&1 || { tail -50 compile.log; exit 1; }
-      - name: Run unit tests
-        shell: bash
-        run: |
-          time go test -count=1 -short -json ${{ matrix.flags }} -tags "velomain server_vql" -p ${{ matrix.p }} ./... > unit.json || echo "unit tests failed"
-          python -I scripts/ci_bench/summarise.py unit.json
-      - name: Cache sizes
-        if: always()
-        shell: bash
-        run: |
-          du -sh "$(go env GOCACHE)" "$(go env GOMODCACHE)"
-          find "$(go env GOCACHE)" -type f | wc -l
-          find "$(go env GOMODCACHE)" -type f | wc -l
-      - name: Save cache
-        if: matrix.name == 'D p4'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            D:\go\cache
-            D:\go\mod
-          key: exp-unit-${{ github.run_id }}
+env:
+  TAGS: "velomain server_vql"
+  GOLDEN_TAGS: "velomain server_vql extras disable_grpc_modules goexperiment.nojsonv2 release yara"
 
-  golden:
-    name: golden ${{ matrix.name }}
+jobs:
+  windows:
+    name: win ${{ matrix.variant }} ${{ matrix.scenario }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: "C race control", drive: C, target: WindowsTest }
-          - { name: "D race", drive: D, target: WindowsTest }
-          - { name: "D norace", drive: D, target: WindowsDev }
+        include: >-
+          ${{ fromJSON(inputs.mode == 'seed'
+          && '[{"variant":"today","scenario":"none"},{"variant":"single","scenario":"none"},{"variant":"unit","scenario":"none"},{"variant":"golden","scenario":"none"}]'
+          || '[{"variant":"today","scenario":"artifact"},{"variant":"today","scenario":"core"},{"variant":"single","scenario":"artifact"},{"variant":"single","scenario":"core"},{"variant":"unit","scenario":"artifact"},{"variant":"unit","scenario":"leaf"},{"variant":"unit","scenario":"core"},{"variant":"golden","scenario":"artifact"},{"variant":"golden","scenario":"core"}]') }}
+    env:
+      GOCACHE: D:\go\cache
+      GOMODCACHE: D:\go\mod
+      GOTMPDIR: D:\go\tmp
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
         with:
           go-version: "^1.27.2"
           cache: false
-      - name: Put the Go caches on D
-        if: matrix.drive == 'D'
-        shell: bash
-        run: |
-          mkdir -p /d/go/cache /d/go/mod /d/go/tmp
-          echo 'GOCACHE=D:\go\cache' >> $GITHUB_ENV
-          echo 'GOMODCACHE=D:\go\mod' >> $GITHUB_ENV
-          echo 'GOTMPDIR=D:\go\tmp' >> $GITHUB_ENV
+      - name: Restore modules
+        if: inputs.mode == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\go\mod
+          key: r2-win-mod-none
+          restore-keys: r2-win-mod-
+      - name: Restore build cache
+        if: inputs.mode == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\go\cache
+          key: r2-win-${{ matrix.variant }}-none
+          restore-keys: r2-win-${{ matrix.variant }}-
       - name: Configure test environment
         shell: cmd
         run: |
+          mkdir D:\go\tmp
           subst X: %CD%
           mklink c:\Users\link c:\Windows
           mkdir "C:\Program Files\Velociraptor"
@@ -113,15 +69,19 @@ jobs:
           echo "VSStest" > c:\Users\test.txt
           echo "VSStest2" > c:\Users\test2.txt
           regedit /S artifacts/testdata/windows/init.reg
+          python -I scripts\ci_bench\scenario.py ${{ matrix.scenario }}
+          python -I scripts\ci_bench\stable_mtimes.py
       - name: Assets
         shell: bash
         run: |
           mkdir -p gui/velociraptor/build
           time go run make.go -v BasicAssets
-      - name: Build
+      - name: Build golden runner
+        if: matrix.variant != 'unit'
         shell: bash
-        run: time go run make.go -v ${{ matrix.target }}
+        run: time go run make.go -v ${{ matrix.variant == 'today' && 'WindowsTest' || 'WindowsDev' }}
       - name: Prepare second stage
+        if: matrix.variant != 'unit'
         shell: cmd
         run: |
           vssadmin create shadow /for=c:
@@ -130,80 +90,122 @@ jobs:
           wevtutil.exe cl security
           sc.exe create TestingDetection2 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 2"
           vssadmin create shadow /for=c:
-      - name: Golden Windows straight away
+      - name: Unit tests
+        if: matrix.variant != 'golden'
+        shell: bash
+        run: |
+          if [ "${{ matrix.variant }}" = single ]; then
+            export CGO_ENABLED=1
+            export CC="$(cygpath -w "$(ls -d $PWD/build/toolchain/*/bin | head -1)")\\i686-w64-mingw32-clang"
+            FLAGS="-p 4 -vet=off -ldflags=-s"
+          elif [ "${{ matrix.variant }}" = unit ]; then
+            export CGO_ENABLED=0
+            FLAGS="-p 4 -vet=off -ldflags=-s"
+          else
+            export CGO_ENABLED=0
+            FLAGS="-p 2"
+          fi
+          echo "CC=$CC FLAGS=$FLAGS"
+          time go test -short -json $FLAGS -tags "$TAGS" ./... > unit.json || echo "unit tests failed"
+          python -I scripts/ci_bench/summarise.py unit.json
+      - name: Golden generic
+        if: matrix.variant != 'unit'
+        shell: bash
+        continue-on-error: true
+        run: python -I scripts/ci_bench/golden_shards.py 'output\velociraptor.exe' artifacts/testdata/server/testcases 'X:\' 'X:\artifacts\testdata\windows\github_actions.config.yaml' 1
+      - name: Golden Windows
+        if: matrix.variant != 'unit'
         shell: cmd
         continue-on-error: true
         run: output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --testonly --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml > golden_windows.log 2>&1
       - name: Golden Windows result
-        if: always()
+        if: matrix.variant != 'unit'
         shell: bash
         run: |
           grep -aE "^Failed |golden files did not match|DATA RACE|goroutine profile" golden_windows.log || echo "no mismatch"
-          tail -c 1500 golden_windows.log
-      - name: Golden generic, one process
-        shell: bash
-        continue-on-error: true
-        run: python -I scripts/ci_bench/golden_shards.py 'output\velociraptor.exe' artifacts/testdata/server/testcases 'X:\' 'X:\artifacts\testdata\windows\github_actions.config.yaml' 1 scripts/ci_bench/golden_weights.json
-      - name: Golden generic, four processes
-        shell: bash
-        continue-on-error: true
-        run: python -I scripts/ci_bench/golden_shards.py 'output\velociraptor.exe' artifacts/testdata/server/testcases 'X:\' 'X:\artifacts\testdata\windows\github_actions.config.yaml' 4 scripts/ci_bench/golden_weights.json
-      - name: Golden generic, three processes
-        shell: bash
-        continue-on-error: true
-        run: python -I scripts/ci_bench/golden_shards.py 'output\velociraptor.exe' artifacts/testdata/server/testcases 'X:\' 'X:\artifacts\testdata\windows\github_actions.config.yaml' 3 scripts/ci_bench/golden_weights.json
-      - name: Golden Windows again
-        shell: cmd
-        continue-on-error: true
-        run: output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --testonly --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml > golden_windows2.log 2>&1
-      - name: Golden Windows again result
-        if: always()
-        shell: bash
-        run: |
-          grep -aE "^Failed |golden files did not match|DATA RACE|goroutine profile" golden_windows2.log || echo "no mismatch"
       - name: Cache sizes
         if: always()
         shell: bash
         run: |
-          du -sh "$(go env GOCACHE)" "$(go env GOMODCACHE)" output/velociraptor.exe
-      - name: Save cache
-        if: matrix.name == 'D race'
+          du -sh "$(go env GOCACHE)" "$(go env GOMODCACHE)"
+          find "$(go env GOMODCACHE)" -type f | wc -l
+      - name: Save build cache
+        if: inputs.mode == 'seed'
         uses: actions/cache/save@v4
         with:
-          path: |
-            D:\go\cache
-            D:\go\mod
-            build\packages
-          key: exp-golden-${{ github.run_id }}
+          path: D:\go\cache
+          key: r2-win-${{ matrix.variant }}-${{ github.run_id }}
+      - name: Save modules
+        if: inputs.mode == 'seed' && matrix.variant == 'single'
+        uses: actions/cache/save@v4
+        with:
+          path: D:\go\mod
+          key: r2-win-mod-${{ github.run_id }}
 
   linux:
-    name: linux race
+    name: linux ${{ matrix.variant }} ${{ matrix.scenario }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.mode == 'seed'
+          && '[{"variant":"race","scenario":"none"},{"variant":"fast","scenario":"none"}]'
+          || '[{"variant":"race","scenario":"artifact"},{"variant":"race","scenario":"core"},{"variant":"fast","scenario":"artifact"},{"variant":"fast","scenario":"core"}]') }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
         with:
           go-version: "^1.27.2"
           cache: false
+      - name: Restore modules
+        if: inputs.mode == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: r2-linux-mod-none
+          restore-keys: r2-linux-mod-
+      - name: Restore build cache
+        if: inputs.mode == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: r2-linux-${{ matrix.variant }}-none
+          restore-keys: r2-linux-${{ matrix.variant }}-
+      - name: Apply the scenario
+        run: |
+          python3 -I scripts/ci_bench/scenario.py ${{ matrix.scenario }}
+          python3 -I scripts/ci_bench/stable_mtimes.py
       - name: Assets
         run: |
           mkdir -p gui/velociraptor/build
           time go run make.go -v BasicAssets
-      - name: Compile unit tests with the race detector
+      - name: Unit tests
         run: |
-          time go test -race -short -run '^$' -tags "velomain server_vql" ./... > compile.log 2>&1 || { tail -50 compile.log; exit 1; }
-      - name: Run unit tests with the race detector
-        run: |
-          time go test -race -count=1 -short -json -tags "velomain server_vql" ./... > unit.json || echo "unit tests failed"
+          FLAGS="-vet=off"
+          [ "${{ matrix.variant }}" = race ] && FLAGS="-race -vet=off" || FLAGS="-vet=off -ldflags=-s"
+          time go test -short -json $FLAGS -tags "$TAGS" ./... > unit.json || echo "unit tests failed"
           python3 -I scripts/ci_bench/summarise.py unit.json
-      - name: Build golden runner with the race detector
+      - name: Build golden runner
         run: |
-          time go build -race -o output/velociraptor -tags "velomain server_vql extras disable_grpc_modules goexperiment.nojsonv2 release yara" ./bin/
-      - name: Golden generic, one process
+          [ "${{ matrix.variant }}" = race ] && FLAGS="-race" || FLAGS=""
+          time go build $FLAGS -o output/velociraptor -ldflags="-w -s" -tags "$GOLDEN_TAGS" ./bin/
+      - name: Golden generic
         continue-on-error: true
-        run: python3 -I scripts/ci_bench/golden_shards.py output/velociraptor artifacts/testdata/server/testcases "$PWD" artifacts/testdata/windows/test.config.yaml 1 scripts/ci_bench/golden_weights.json
-      - name: Golden generic, four processes
-        continue-on-error: true
-        run: python3 -I scripts/ci_bench/golden_shards.py output/velociraptor artifacts/testdata/server/testcases "$PWD" artifacts/testdata/windows/test.config.yaml 4 scripts/ci_bench/golden_weights.json
+        run: python3 -I scripts/ci_bench/golden_shards.py output/velociraptor artifacts/testdata/server/testcases "$PWD" artifacts/testdata/windows/test.config.yaml 1
       - name: Cache sizes
-        run: du -sh "$(go env GOCACHE)" "$(go env GOMODCACHE)" output/velociraptor
+        run: |
+          du -sh "$(go env GOCACHE)" "$(go env GOMODCACHE)"
+          find "$(go env GOMODCACHE)" -type f | wc -l
+      - name: Save build cache
+        if: inputs.mode == 'seed'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/go-build
+          key: r2-linux-${{ matrix.variant }}-${{ github.run_id }}
+      - name: Save modules
+        if: inputs.mode == 'seed' && matrix.variant == 'race'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/go/pkg/mod
+          key: r2-linux-mod-${{ github.run_id }}
