@@ -1,0 +1,13 @@
+{
+  "manifest_version": "0.3",
+  "name": "desktop-extension",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": { "FILES_KEY": "NEVER_EMIT_EXTENSION_ENV" }
+    }
+  }
+}

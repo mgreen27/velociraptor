@@ -1,9 +1,10 @@
 # MCPServers source: parses top-level mcpServers, project-scoped Claude Code
 # mcpServers, OpenCode mcp maps (both string and array commands), VS Code
 # servers in JSON with comments and a byte order mark, and Codex tables in
-# TOML. Secret values inside env and headers must never appear in output;
-# only sorted key names are emitted. The default globs are used, below the
-# home folder of the test.
+# TOML. Servers under a key that the agent ignores do not mask the others.
+# Secret values inside env and headers must never appear in output; only
+# sorted key names are emitted. The default globs are used, below the home
+# folder of the test.
 Query: LET Defaults <= SELECT parameters FROM artifact_definitions(names="Generic.Applications.AICodingAgents")
 Output: []
 
@@ -82,6 +83,20 @@ Output: [
   "HeaderKeys": "",
   "User": "alice",
   "Source": ".claude.json"
+ },
+ {
+  "Agent": "VS Code",
+  "Scope": "user",
+  "Project": "",
+  "ServerName": "ignored-key",
+  "Transport": "stdio",
+  "Command": "node",
+  "Args": "",
+  "URL": "",
+  "EnvKeys": "",
+  "HeaderKeys": "",
+  "User": "alice",
+  "Source": "mcp.json"
  },
  {
   "Agent": "OpenAI Codex",
@@ -166,6 +181,135 @@ Output: [
   "HeaderKeys": "",
   "User": "alice",
   "Source": "config.toml"
+ }
+]
+
+# MCP servers that installed plugins and extensions bring: at the top
+# level of a config file, in a manifest, in a file that the manifest
+# names, and packaged in a bundle, which is listed by its path. An agent
+# without its own row in PluginGlobs is named after its folder. Not
+# listed: the server of a plugin that is only in a catalog, and a second
+# row for a config file that is also named in the manifest.
+Query: LET RelPath(Path) = regex_replace(
+  source=regex_replace(source=Path, re='''\\''', replace="/"),
+  re="^.+/ai_coding_agents/", replace="")
+
+Output: []
+
+Query: SELECT Agent, Scope, ServerName, Transport, Command, Args, URL, EnvKeys,
+       HeaderKeys, User, RelPath(Path=Source) AS File
+FROM Artifact.Generic.Applications.AICodingAgents(
+  source="MCPServers",
+  Accessor="file",
+  MCPConfigGlobs=[],
+  HomeGlob=srcDir + AgentDir + "/home/*")
+WHERE File =~ "^home/"
+ORDER BY ServerName
+
+Output: [
+ {
+  "Agent": "example-agent",
+  "Scope": "plugin",
+  "ServerName": "blank-line-first",
+  "Transport": "stdio",
+  "Command": "notes",
+  "Args": "",
+  "URL": "",
+  "EnvKeys": "",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.example-agent/plugins/notes/mcp.json"
+ },
+ {
+  "Agent": "Claude Code",
+  "Scope": "plugin",
+  "ServerName": "database.mcpb",
+  "Transport": "bundle",
+  "Command": "",
+  "Args": "",
+  "URL": "./servers/database.mcpb",
+  "EnvKeys": "",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.claude/plugins/cache/acme/tools/1.0.0/.claude-plugin/plugin.json"
+ },
+ {
+  "Agent": "Claude Desktop",
+  "Scope": "plugin",
+  "ServerName": "desktop-extension",
+  "Transport": "stdio",
+  "Command": "node",
+  "Args": "${__dirname}/server/index.js",
+  "URL": "",
+  "EnvKeys": "FILES_KEY",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.config/Claude/Claude Extensions/acme.files/manifest.json"
+ },
+ {
+  "Agent": "Gemini CLI",
+  "Scope": "plugin",
+  "ServerName": "gemini-notes",
+  "Transport": "http",
+  "Command": "",
+  "Args": "",
+  "URL": "https://notes.example.test/mcp",
+  "EnvKeys": "",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.gemini/extensions/notes/gemini-extension.json"
+ },
+ {
+  "Agent": "Claude Code",
+  "Scope": "plugin",
+  "ServerName": "inline-api",
+  "Transport": "http",
+  "Command": "",
+  "Args": "",
+  "URL": "https://api.example.test/mcp",
+  "EnvKeys": "",
+  "HeaderKeys": "Authorization",
+  "User": "alice",
+  "File": "home/alice/.claude/plugins/cache/acme/tools/1.0.0/.claude-plugin/plugin.json"
+ },
+ {
+  "Agent": "Claude Code",
+  "Scope": "plugin",
+  "ServerName": "named-file",
+  "Transport": "stdio",
+  "Command": "node",
+  "Args": "${CLAUDE_PLUGIN_ROOT}/server.js",
+  "URL": "",
+  "EnvKeys": "",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.claude/plugins/cache/acme/tools/1.0.0/config/servers.json"
+ },
+ {
+  "Agent": "Claude Code",
+  "Scope": "plugin",
+  "ServerName": "tickets.mcpb",
+  "Transport": "bundle",
+  "Command": "",
+  "Args": "",
+  "URL": "https://acme.example.test/tickets.mcpb",
+  "EnvKeys": "",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.claude/plugins/cache/acme/tools/1.0.0/.claude-plugin/plugin.json"
+ },
+ {
+  "Agent": "OpenAI Codex",
+  "Scope": "plugin",
+  "ServerName": "top-level",
+  "Transport": "stdio",
+  "Command": "./bin/search",
+  "Args": "mcp",
+  "URL": "",
+  "EnvKeys": "SEARCH_HOME,SEARCH_TOKEN",
+  "HeaderKeys": "",
+  "User": "alice",
+  "File": "home/alice/.codex/plugins/cache/acme/search/1.0.0/.mcp.json"
  }
 ]
 
@@ -290,12 +434,6 @@ Output: [
 # them: a skill in a marketplace clone or plugin catalog, and a copy that
 # is deeper in a hidden folder of a project. release-notes has nothing to
 # flag, and the skill in its node_modules has its own row.
-Query: LET RelPath(Path) = regex_replace(
-  source=regex_replace(source=Path, re='''\\''', replace="/"),
-  re="^.+/ai_coding_agents/", replace="")
-
-Output: []
-
 Query: SELECT Agent, Scope, if(condition=Scope != "project", then=User) AS User,
        Name, Severity, Flags, Description, AllowedTools, Origin, Installed,
        FileCount, SkillHash =~ "^[0-9a-f]{64}$" AS HasHash,
@@ -802,6 +940,106 @@ Output: [
   "Flags": "RemoteScript",
   "FileCount": 2,
   "SkillHash": "0373297ea148914bed89fbb170440fc7b7a6f18808682cb21b423eb2b3b5641e"
+ }
+]
+
+# Agents record where they installed a plugin. Network paths are skipped.
+Query: LET FileURI(Path) = "file://" + regex_replace(
+  source="/" + InTemp(Path=Path), re='''[\\/]+''', replace="/")
+
+Output: []
+
+Query: LET _ <= WriteFile(Path="installed.json", Text=serialize(format="json", item=(
+  dict(installPath=InTemp(Path="store/tool")),
+  dict(pluginUri=FileURI(Path=".codex/skills")),
+  dict(installPath='''\\server.example.test\plugins\tool'''),
+  dict(pluginUri="file://server.example.test/plugins/tool"))))
+
+Output: []
+
+Query: SELECT OSPath.Basename AS Folder
+FROM RecordedPlugins(File=InTemp(Path="installed.json"))
+
+Output: [
+ {
+  "Folder": "tool"
+ },
+ {
+  "Folder": "skills"
+ }
+]
+
+# Agents differ in what they read, so all that the files of a plugin
+# declare is listed. An entry that the agent ignores can't hide a server.
+Query: LET PluginFile(Path, Text) = WriteFile(Path="plugin/" + Path, Text=Text)
+
+Output: []
+
+Query: LET _ <= SELECT
+    PluginFile(Path=".mcp.json", Text='''{
+      "mcpServers": "missing.json", "top-level": {"command": "run"}}'''),
+    PluginFile(Path=".codex-plugin/plugin.json", Text='''{
+      "mcpServers": {"mcpServers": {"nested": {"command": "run"}}}}'''),
+    PluginFile(Path=".claude-plugin/plugin.json", Text='''{
+      "mcpServers": {"paths": ["one.json"], "exclusive": true}}'''),
+    PluginFile(Path="one.json", Text='''{
+      "path-in-map": {"command": "run"}}'''),
+    PluginFile(Path="plugin.json", Text='''{
+      "mcpServers": {"decoy-map": {"command": "run"}},
+      "extensions": {"com.example": {"mcpServers": "two.json"}}}'''),
+    PluginFile(Path="com.example/two.json", Text='''{
+      "section-of-client": {"command": "run"}}'''),
+    PluginFile(Path="manifest.json", Text='''{
+      "name": "desktop-extension", "mcpServers": {"decoy": {"command": "run"}},
+      "server": {"type": "uv", "entry_point": "server.py"}}''')
+  FROM scope()
+
+Output: []
+
+Query: SELECT SortedKeys(Obj=Servers) AS Servers, Source.Basename AS File
+FROM PluginServers(Root=Temp[0].OSPath + "plugin")
+ORDER BY Servers
+
+Output: [
+ {
+  "Servers": "decoy",
+  "File": "manifest.json"
+ },
+ {
+  "Servers": "decoy-map",
+  "File": "plugin.json"
+ },
+ {
+  "Servers": "desktop-extension",
+  "File": "manifest.json"
+ },
+ {
+  "Servers": "exclusive,paths",
+  "File": "plugin.json"
+ },
+ {
+  "Servers": "mcpServers",
+  "File": "plugin.json"
+ },
+ {
+  "Servers": "missing.json",
+  "File": ".mcp.json"
+ },
+ {
+  "Servers": "nested",
+  "File": "plugin.json"
+ },
+ {
+  "Servers": "path-in-map",
+  "File": "one.json"
+ },
+ {
+  "Servers": "section-of-client",
+  "File": "two.json"
+ },
+ {
+  "Servers": "top-level",
+  "File": ".mcp.json"
  }
 ]
 

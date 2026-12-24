@@ -5,9 +5,10 @@ Queries:
   # MCPServers source: parses top-level mcpServers, project-scoped Claude Code
   # mcpServers, OpenCode mcp maps (both string and array commands), VS Code
   # servers in JSON with comments and a byte order mark, and Codex tables in
-  # TOML. Secret values inside env and headers must never appear in output;
-  # only sorted key names are emitted. The default globs are used, below the
-  # home folder of the test.
+  # TOML. Servers under a key that the agent ignores do not mask the others.
+  # Secret values inside env and headers must never appear in output; only
+  # sorted key names are emitted. The default globs are used, below the home
+  # folder of the test.
   - LET Defaults <= SELECT parameters
       FROM artifact_definitions(names="Generic.Applications.AICodingAgents")
   - LET DefaultOf(Parameter) = filter(list=Defaults[0].parameters,
@@ -25,6 +26,27 @@ Queries:
       Accessor="file",
       MCPConfigGlobs=HomeGlobs)
     WHERE User = "alice"
+    ORDER BY ServerName
+
+  # MCP servers that installed plugins and extensions bring: at the top
+  # level of a config file, in a manifest, in a file that the manifest
+  # names, and packaged in a bundle, which is listed by its path. An agent
+  # without its own row in PluginGlobs is named after its folder. Not
+  # listed: the server of a plugin that is only in a catalog, and a second
+  # row for a config file that is also named in the manifest.
+  - |
+    LET RelPath(Path) = regex_replace(
+      source=regex_replace(source=Path, re='''\\''', replace="/"),
+      re="^.+/ai_coding_agents/", replace="")
+  - |
+    SELECT Agent, Scope, ServerName, Transport, Command, Args, URL, EnvKeys,
+           HeaderKeys, User, RelPath(Path=Source) AS File
+    FROM Artifact.Generic.Applications.AICodingAgents(
+      source="MCPServers",
+      Accessor="file",
+      MCPConfigGlobs=[],
+      HomeGlob=srcDir + AgentDir + "/home/*")
+    WHERE File =~ "^home/"
     ORDER BY ServerName
 
   # Artifacts source: inventories matching files with normalized Agent, Kind, and User.
@@ -72,10 +94,6 @@ Queries:
   # them: a skill in a marketplace clone or plugin catalog, and a copy that
   # is deeper in a hidden folder of a project. release-notes has nothing to
   # flag, and the skill in its node_modules has its own row.
-  - |
-    LET RelPath(Path) = regex_replace(
-      source=regex_replace(source=Path, re='''\\''', replace="/"),
-      re="^.+/ai_coding_agents/", replace="")
   - |
     SELECT Agent, Scope, if(condition=Scope != "project", then=User) AS User,
            Name, Severity, Flags, Description, AllowedTools, Origin, Installed,
@@ -192,6 +210,48 @@ Queries:
     FROM ScanAllSkills
     WHERE Scope = "project"
     ORDER BY Folder
+
+  # Agents record where they installed a plugin. Network paths are skipped.
+  - |
+    LET FileURI(Path) = "file://" + regex_replace(
+      source="/" + InTemp(Path=Path), re='''[\\/]+''', replace="/")
+  - |
+    LET _ <= WriteFile(Path="installed.json", Text=serialize(format="json", item=(
+      dict(installPath=InTemp(Path="store/tool")),
+      dict(pluginUri=FileURI(Path=".codex/skills")),
+      dict(installPath='''\\server.example.test\plugins\tool'''),
+      dict(pluginUri="file://server.example.test/plugins/tool"))))
+  - |
+    SELECT OSPath.Basename AS Folder
+    FROM RecordedPlugins(File=InTemp(Path="installed.json"))
+
+  # Agents differ in what they read, so all that the files of a plugin
+  # declare is listed. An entry that the agent ignores can't hide a server.
+  - |
+    LET PluginFile(Path, Text) = WriteFile(Path="plugin/" + Path, Text=Text)
+  - |
+    LET _ <= SELECT
+        PluginFile(Path=".mcp.json", Text='''{
+          "mcpServers": "missing.json", "top-level": {"command": "run"}}'''),
+        PluginFile(Path=".codex-plugin/plugin.json", Text='''{
+          "mcpServers": {"mcpServers": {"nested": {"command": "run"}}}}'''),
+        PluginFile(Path=".claude-plugin/plugin.json", Text='''{
+          "mcpServers": {"paths": ["one.json"], "exclusive": true}}'''),
+        PluginFile(Path="one.json", Text='''{
+          "path-in-map": {"command": "run"}}'''),
+        PluginFile(Path="plugin.json", Text='''{
+          "mcpServers": {"decoy-map": {"command": "run"}},
+          "extensions": {"com.example": {"mcpServers": "two.json"}}}'''),
+        PluginFile(Path="com.example/two.json", Text='''{
+          "section-of-client": {"command": "run"}}'''),
+        PluginFile(Path="manifest.json", Text='''{
+          "name": "desktop-extension", "mcpServers": {"decoy": {"command": "run"}},
+          "server": {"type": "uv", "entry_point": "server.py"}}''')
+      FROM scope()
+  - |
+    SELECT SortedKeys(Obj=Servers) AS Servers, Source.Basename AS File
+    FROM PluginServers(Root=Temp[0].OSPath + "plugin")
+    ORDER BY Servers
 
   # Each default rule matches the condition it is named after.
   - |

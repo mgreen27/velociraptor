@@ -18,7 +18,10 @@ description: |
     tables of Codex. Only the key names of `env` and `headers`
     maps are emitted (`EnvKeys`, `HeaderKeys`); their values are
     intentionally omitted so API keys and bearer tokens are not
-    returned in query results.
+    returned in query results. The servers of installed plugins and
+    extensions have the `Scope` `plugin`, and are listed even if the
+    plugin is turned off. A packaged server (`.mcpb`) is listed by its
+    path.
   * `Artifacts`: lists configuration, history, session database,
     session transcript, and MCP config files matching `ArtifactGlobs`
     with file size and modification time. Transcripts (`Kind` is
@@ -82,9 +85,9 @@ parameters:
       Claude Code,/home/*/.claude.json
       Claude Code,/Users/*/.claude.json
       Claude Code,/root/.claude.json
-      Claude Desktop,"C:/Users/*/AppData/{Roaming,Local/Packages/Claude_*/LocalCache/Roaming}/Claude/claude_desktop_config.json"
-      Claude Desktop,/home/*/.config/Claude/claude_desktop_config.json
-      Claude Desktop,/Users/*/Library/Application Support/Claude/claude_desktop_config.json
+      Claude Desktop,"C:/Users/*/AppData/{Roaming,Local,Local/Packages/Claude_*/LocalCache/{Roaming,Local}}/Claude{,-3p}/claude_desktop_config.json"
+      Claude Desktop,"/home/*/.config/Claude{,-3p}/claude_desktop_config.json"
+      Claude Desktop,"/Users/*/Library/Application Support/Claude{,-3p}/claude_desktop_config.json"
       OpenAI Codex,"C:/Users/*/.codex/{,managed_}config.toml"
       OpenAI Codex,/home/*/.codex/config.toml
       OpenAI Codex,/Users/*/.codex/config.toml
@@ -116,6 +119,29 @@ parameters:
       OpenCode,C:/Users/*/.config/opencode/opencode.json
       OpenCode,/home/*/.config/opencode/opencode.json
       OpenCode,/Users/*/.config/opencode/opencode.json
+  - name: PluginGlobs
+    type: csv
+    description: |
+      CSV of Agent and Glob for the folders of installed plugins and
+      extensions, which can bring MCP servers, or for a JSON file in
+      which the agent records these folders. Relative globs are searched
+      below each home folder. If two rows find the same folder the later
+      one names the agent. An empty Agent is named after its folder.
+    default: |
+      Agent,Glob
+      ,".*/*plugins/{,local/,cache/*/*/}*"
+      Claude Code,".claude/{skills/*,plugins/{installed_plugins.json,cache/*/*/*,synced/*,synced/*/*}}"
+      Claude Desktop,"{AppData/{Roaming,Local,Local/Packages/Claude_*/LocalCache/{Roaming,Local}},Library/Application Support,.config}/Claude{,-3p}/{Claude Extensions/*,local-agent-mode-sessions/*/*/{rpm/*,cowork_plugins/{installed_plugins.json,cache/*/*/*}}}"
+      Claude Desktop,"/{C:/Program Files/Claude,etc/claude-desktop,Library/Application Support/Claude}/org-plugins/*"
+      OpenAI Codex,.codex/plugins/cache/*/*/*
+      VS Code,".vscode*/agent-plugins/{installed.json,*/*}"
+      VS Code,"{AppData/Roaming,Library/Application Support,.config}/Code*/agent-host/*/*/*"
+      GitHub Copilot,.copilot/installed-plugins/*/*
+      Cursor,".cursor/plugins/{local,cache/*/*}/*"
+      Gemini CLI,.gemini/extensions/*
+      Antigravity,.gemini/config/plugins/*
+      Kiro,.kiro/powers/installed/*
+      OpenClaw,.openclaw/extensions/*
   - name: ArtifactGlobs
     type: csv
     description: CSV of Agent, Kind, and Glob patterns to inventory on disk.
@@ -192,8 +218,9 @@ parameters:
       OpenClaw,transcript,/root/.openclaw/agents/*/sessions/*
   - name: HomeGlob
     description: |
-      Glob of the home folders to search for skills. Do not start it with
-      a brace, because clients before 0.77.3 do not expand one there.
+      Glob of the home folders to search for plugins and skills. Do not
+      start it with a brace, because clients before 0.77.3 do not expand
+      one there.
     default: "/{C:/Users/*,home/*,Users/*,root}"
   - name: SkillGlobs
     type: csv
@@ -211,7 +238,7 @@ parameters:
       Claude Code,.claude/**/SKILL.md
       Claude Code,".claude/{,plugins/{cache,synced}/**4/}commands/**/*.md"
       Claude Code,"{C:/Program Files/ClaudeCode,/etc/claude-code,/Library/Application Support/ClaudeCode}/**/SKILL.md"
-      Claude Desktop,"{AppData/Roaming,AppData/Local/Packages/Claude_*/LocalCache/Roaming,Library/Application Support,.config}/Claude/**/SKILL.md"
+      Claude Desktop,"{AppData/{Roaming,Local,Local/Packages/Claude_*/LocalCache/{Roaming,Local}},Library/Application Support,.config}/Claude{,-3p}/**/SKILL.md"
       OpenAI Codex,.codex/**/SKILL.md
       OpenAI Codex,"{AppData/Roaming,AppData/Local/Packages/OpenAI.Codex_*/LocalCache/Roaming,Library/Application Support,.config}/Codex/**/SKILL.md"
       OpenAI Codex,"{C:/ProgramData/OpenAI/Codex,/etc/codex}/**/SKILL.md"
@@ -619,9 +646,19 @@ export: |
       array=if(condition=Arr, then=Arr, else=[]),
       sep=" ")
 
+  LET ServerURL(Cfg) = Cfg.url || Cfg.httpUrl || Cfg.serverUrl || ""
+
   LET InferTransport(Cfg) = Cfg.type ||
     if(condition=Cfg.command, then="stdio",
-       else=if(condition=Cfg.url, then="http", else=""))
+       else=if(condition=ServerURL(Cfg=Cfg), then="http", else=""))
+
+  LET NameDict(Names) = to_dict(item={
+    SELECT _value.name || _value AS _key, "" AS _value
+    FROM items(item=Names)
+    WHERE _key
+  })
+
+  LET TypeOf(X) = format(format="%T", args=(X, ))
 
   LET EmitMCPServers(Agent, Scope, Project, Servers, User, Source) = SELECT
       Agent,
@@ -635,22 +672,25 @@ export: |
                  else=join(array=_value.command, sep=" ")),
          else="") AS Command,
       FormatArgs(Arr=_value.args) AS Args,
-      _value.url || "" AS URL,
-      SortedKeys(Obj=_value.env) AS EnvKeys,
-      SortedKeys(Obj=_value.headers) AS HeaderKeys,
+      ServerURL(Cfg=_value) AS URL,
+      SortedKeys(Obj=(_value.env || dict()) + NameDict(Names=_value.env_vars) +
+        NameDict(Names=(_value.bearer_token_env_var, ))) AS EnvKeys,
+      SortedKeys(Obj=(_value.headers || dict()) + (_value.http_headers || dict()) +
+        (_value.env_http_headers || dict())) AS HeaderKeys,
       User,
       Source
     FROM items(item=Servers)
-    WHERE _value
+    WHERE TypeOf(X=_value) =~ "Dict"
 
   -- Some agents accept comments and trailing commas in their settings,
-  -- and PowerShell can add a byte order mark. parse_json() would copy the
-  -- start of such a file into the log.
+  -- and PowerShell can add a byte order mark. parse_json() also fails on
+  -- white space before the object. It would copy the start of the file
+  -- into the log.
   LET DropComments(Text) = regex_replace(
     source=regex_replace(
       source=Text, replace="$1",
       re='''("(?:\\.|[^"\\])*")|^\x{FEFF}|//[^\n]*|/\*(?s:.*?)\*/'''),
-    replace="$1$2", re='''("(?:\\.|[^"\\])*")|,(\s*[\]}])''')
+    replace="$1$2", re='''^\s+|("(?:\\.|[^"\\])*")|,(\s*[\]}])''')
 
   -- VQL has no parser for TOML. The lines of a table are valid YAML
   -- without comments and indentation, and with `:` in place of `=`.
@@ -695,27 +735,22 @@ export: |
       }, query={ SELECT _key, _value FROM items(item=Servers) })
     })
 
-  LET NameDict(Names) = to_dict(item={
-    SELECT _value.name || _value AS _key, "" AS _value
-    FROM items(item=Names)
-    WHERE _key
-  })
-
-  -- Give the settings the names that the other agents use.
   LET ParseCodex(Text) = to_dict(item={
     SELECT regex_replace(source=Name, re='''["']''', replace="") AS _key,
-           dict(command=Cfg.command, args=Cfg.args, url=Cfg.url,
-                env=(Cfg.env || dict()) + NameDict(Names=Cfg.env_vars) +
-                  NameDict(Names=(Cfg.bearer_token_env_var, )),
-                headers=(Cfg.http_headers || dict()) +
-                  (Cfg.env_http_headers || dict())) AS _value
+           Cfg AS _value
     FROM CodexServers(Text=Text)
   })
 
-  LET ParseMCPConfig(File, Text) = if(
+  -- By default, read_file() stops after 4 MB on older clients, and
+  -- `.claude.json` can be larger. The size of a link is not of its target.
+  LET ReadConfig(File, Size) = read_file(
+    filename=File, accessor=Accessor,
+    length=if(condition=Size > 4194304, then=Size, else=4194304))
+
+  LET ParseMCPConfig(File, Size) = if(
     condition=File.Basename =~ "[.]toml$",
-    then=dict(mcpServers=ParseCodex(Text=Text)),
-    else=parse_json(data=DropComments(Text=Text)))
+    then=dict(mcpServers=ParseCodex(Text=ReadConfig(File=File, Size=Size))),
+    else=parse_json(data=DropComments(Text=ReadConfig(File=File, Size=Size))))
 
   -- Windows paths are recorded in several forms. Use one of them, so a
   -- folder is only searched once.
@@ -726,6 +761,140 @@ export: |
       re="^[/?]*[A-Za-z]:", replace_lambda="x=>upcase(string=x[-2:])"),
     else=Path)
 
+  -- Users can write any path into the files of an agent. Skip network
+  -- paths, because Windows would send the credentials of this host to them.
+  LET LocalPath = "^([A-Z]:/|/([^/]|$))"
+
+  LET IsRemoteLink = OSPath.String =~ "^[A-Z]:" AND
+    Data.Link =~ '''^[\\/]{2}'''
+
+  -- Plugins can load from a folder outside of the ones in PluginGlobs. VS
+  -- Code keeps installed plugins in a copy of their whole catalog.
+  LET RecordedPlugins(File) = SELECT OSPath FROM foreach(row={
+      SELECT NormalizeFolder(Path=if(condition=Folder =~ "^file:",
+               then=url(parse=Folder).Path, else=Folder)) AS Folder
+      FROM parse_records_with_regex(
+        file=File, accessor=Accessor,
+        regex='''"(?:installPath|pluginUri)"\s*:\s*"(?P<Folder>[^"]+)"''')
+      WHERE Folder =~ LocalPath
+    }, query={ SELECT OSPath FROM stat(filename=Folder, accessor=Accessor) })
+
+  LET PluginRoots = SELECT * FROM foreach(row=PluginGlobs, query={
+      SELECT * FROM foreach(row={
+        SELECT OSPath AS Found, Mode.IsRegular AS IsFile
+        FROM glob(accessor=Accessor, globs=if(
+          condition=Glob =~ "^(/|[A-Z]:)", then=Glob, else=HomeGlob + "/" + Glob))
+        WHERE NOT IsRemoteLink AND (NOT IsFile OR Found.Basename =~ "[.]json$")
+      }, query={
+        SELECT Agent || parse_string_with_regex(
+                 string=Found.String,
+                 regex='''[\\/][.](?P<Agent>[^\\/]+)''').Agent AS Agent,
+               ExtractAgentUser(Path=Found.String) AS User,
+               OSPath AS Root
+        FROM if(condition=IsFile,
+                then=RecordedPlugins(File=Found),
+                else={ SELECT Found AS OSPath FROM scope() })
+      })
+    })
+    GROUP BY Root
+
+  -- Treat a single value as a list of one.
+  LET AsList(X) = if(condition=TypeOf(X=X) =~ "^\\[", then=X, else=(X, ))
+
+  -- A config file can have the servers at the top level. Agents differ in
+  -- what they read if it has both, so list both.
+  LET ConfigServers(Config) = filter(condition="x=>x", list=(
+    Config.mcpServers,
+    to_dict(item={
+      SELECT _key, _value FROM items(item=Config)
+      WHERE _key != "mcpServers" AND (_value.command || ServerURL(Cfg=_value))
+    })))
+
+  -- What a file of a plugin declares: servers, the path of a file or bundle
+  -- with them, or a list of both. A manifest can have a section for a
+  -- client, with paths below the folder of the same name. The manifest of
+  -- a desktop extension describes one server.
+  LET DeclaredServers(File, Config) = SELECT * FROM foreach(row={
+      SELECT * FROM chain(
+        plugin={
+          SELECT "" AS Folder,
+                 if(condition=File.Basename =~ "mcp",
+                    then=ConfigServers(Config=Config),
+                    else=Config.mcpServers) AS Declared
+          FROM scope()
+        },
+        client={
+          SELECT _key + "/" AS Folder, _value.mcpServers AS Declared
+          FROM items(item=Config.extensions)
+        },
+        desktop={
+          SELECT "" AS Folder, to_dict(item={
+            SELECT Config.name AS _key,
+                   if(condition=Config.server.mcp_config.command,
+                      then=Config.server.mcp_config,
+                      else=dict(command=Config.server.type,
+                                args=(Config.server.entry_point, ))) AS _value
+            FROM scope()
+            WHERE _value.command
+          }) AS Declared
+          FROM scope()
+        })
+    }, query={
+      SELECT Folder, _value AS Item FROM chain(
+        a={ SELECT * FROM items(item=AsList(X=Declared)) },
+        b={
+          SELECT * FROM items(item=AsList(X=Declared.paths))
+          WHERE TypeOf(X=_value) = "string"
+        })
+      WHERE Item
+    })
+
+  -- The config files and manifests that agents look for in a plugin.
+  LET PluginFiles = "/{.mcp,mcp,mcp_config,plugin,manifest,*-extension,.github/mcp,{.*plugin,.github/plugin}/plugin}.json"
+
+  -- List the path itself if it is not a config file that can be read, so
+  -- that a plugin can't hide a server.
+  LET NamedServers(Root, Manifest, Name) = SELECT * FROM foreach(row={
+      SELECT * FROM chain(
+        file={
+          SELECT OSPath AS Source, ConfigServers(
+                   Config=ParseMCPConfig(File=OSPath, Size=Size)) AS Found
+          FROM stat(filename=Root + Name, accessor=Accessor)
+          WHERE Name =~ "[.]json$" AND NOT IsRemoteLink AND Found
+        },
+        other={
+          SELECT Manifest AS Source, (to_dict(item={
+            SELECT basename(path=Name) AS _key,
+                   dict(type="bundle", url=Name) AS _value
+            FROM scope()
+          }), ) AS Found
+          FROM scope()
+        })
+      WHERE NOT Name =~ '''^([.]?[\\/])*([.]github[\\/])?([.]?mcp|mcp_config)[.]json$'''
+      LIMIT 1
+    }, query={ SELECT Source, _value AS Servers FROM items(item=Found) })
+
+  LET PluginServers(Root) = SELECT * FROM foreach(row={
+      SELECT OSPath AS File, ParseMCPConfig(File=OSPath, Size=Size) AS Config
+      FROM glob(globs=PluginFiles, root=Root, accessor=Accessor)
+      WHERE NOT IsDir AND NOT IsRemoteLink
+    }, query={
+      SELECT * FROM foreach(row={
+        SELECT * FROM DeclaredServers(File=File, Config=Config)
+      }, query={
+        SELECT * FROM if(
+          condition=TypeOf(X=Item) = "string",
+          then={
+            SELECT * FROM NamedServers(Root=Root, Manifest=File, Name=Folder + Item)
+          },
+          else={
+            SELECT File AS Source, _value AS Servers
+            FROM items(item=(Item, Item.mcpServers))
+            WHERE Servers
+          })
+      })
+    })
+
   -- Agents and editors remember the folders they were used in.
   LET RememberedFolders = SELECT Folder, User FROM chain(
     claude={
@@ -733,7 +902,7 @@ export: |
       FROM foreach(
         row={
           SELECT ExtractAgentUser(Path=OSPath.String) AS User,
-                 parse_json(data=read_file(filename=OSPath, accessor=Accessor)).projects AS Projects
+                 ParseMCPConfig(File=OSPath, Size=Size).projects AS Projects
           FROM glob(globs=HomeGlob + "/.claude.json", accessor=Accessor)
         },
         query={ SELECT _key, User FROM items(item=Projects) })
@@ -764,13 +933,11 @@ export: |
       WHERE Workspace.folder =~ "^file:///"
     })
 
-  -- Users can write any path into these records. Skip network paths,
-  -- because Windows would send the credentials of this host to them.
   LET ProjectFolders = SELECT * FROM chain(
     remembered={
       SELECT NormalizeFolder(Path=Folder) AS Folder, User
       FROM RememberedFolders
-      WHERE Folder =~ "^([A-Z]:/|/([^/]|$))"
+      WHERE Folder =~ LocalPath
     },
     extra={
       SELECT OSPath.String AS Folder, "" AS User
@@ -858,10 +1025,8 @@ export: |
     })
   })
 
-  -- Links, and junctions on Windows. Windows would send the credentials
-  -- of this host to a network path, so do not follow links to one.
-  LET IsLinked = Mode.String =~ "^[L?]" AND
-    NOT (OSPath.String =~ "^[A-Z]:" AND Data.Link =~ '''^[\\/]{2}''')
+  -- Links, and junctions on Windows.
+  LET IsLinked = Mode.String =~ "^[L?]" AND NOT IsRemoteLink
 
   LET SkillFolder = "skill|plugin|extension"
 
@@ -1078,15 +1243,14 @@ export: |
 sources:
   - name: MCPServers
     query: |
-      SELECT * FROM foreach(
+      LET Configured = SELECT * FROM foreach(
         row=MCPConfigGlobs,
         query={
           SELECT * FROM foreach(
             row={
               SELECT OSPath,
                      Agent,
-                     ParseMCPConfig(File=OSPath,
-                       Text=read_file(filename=OSPath, accessor=Accessor)) AS Parsed,
+                     ParseMCPConfig(File=OSPath, Size=Size) AS Parsed,
                      ExtractAgentUser(Path=OSPath.String) AS User
               FROM glob(globs=Glob, accessor=Accessor)
               WHERE NOT IsDir
@@ -1094,13 +1258,20 @@ sources:
             query={
               SELECT * FROM chain(
                 a={
-                  SELECT * FROM EmitMCPServers(
-                    Agent=Agent,
-                    Scope="user",
-                    Project="",
-                    Servers=Parsed.mcpServers || Parsed.servers || Parsed.mcp,
-                    User=User,
-                    Source=OSPath)
+                  SELECT * FROM foreach(
+                    row={
+                      SELECT _value AS Servers FROM items(
+                        item=(Parsed.mcpServers, Parsed.servers, Parsed.mcp))
+                    },
+                    query={
+                      SELECT * FROM EmitMCPServers(
+                        Agent=Agent,
+                        Scope="user",
+                        Project="",
+                        Servers=Servers,
+                        User=User,
+                        Source=OSPath)
+                    })
                 },
                 b={
                   SELECT * FROM foreach(
@@ -1121,6 +1292,16 @@ sources:
                 })
             })
         })
+
+      LET Plugins = SELECT * FROM foreach(row=PluginRoots, query={
+        SELECT * FROM foreach(row=PluginServers(Root=Root), query={
+          SELECT * FROM EmitMCPServers(
+            Agent=Agent, Scope="plugin", Project="", Servers=Servers,
+            User=User, Source=Source)
+        })
+      })
+
+      SELECT * FROM chain(a=Configured, b=Plugins)
 
   - name: Artifacts
     query: |

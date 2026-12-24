@@ -1,0 +1,8 @@
+{
+  "top-level": {
+    "command": "./bin/search",
+    "args": ["mcp"],
+    "env": { "SEARCH_TOKEN": "NEVER_EMIT_PLUGIN_ENV" },
+    "env_vars": ["SEARCH_HOME"]
+  }
+}

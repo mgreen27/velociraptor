@@ -1,0 +1,16 @@
+{
+  "name": "tools",
+  "author": { "name": "Acme", "url": "https://acme.example.test" },
+  "mcpServers": [
+    "./config/servers.json",
+    "./servers/database.mcpb",
+    "https://acme.example.test/tickets.mcpb",
+    {
+      "inline-api": {
+        "type": "http",
+        "url": "https://api.example.test/mcp",
+        "headers": { "Authorization": "Bearer NEVER_EMIT_PLUGIN_HEADER" }
+      }
+    }
+  ]
+}
