@@ -4,17 +4,27 @@ on:
 
 jobs:
   build:
-    name: full ${{ matrix.tree }}
+    name: check ${{ matrix.tree }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        tree: [full, compare]
+        tree: [full, tests, accessor]
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       with:
         fetch-depth: 50
+
+    - name: Select the tree
+      if: matrix.tree == 'tests'
+      shell: bash
+      run: |
+        cp -r stress "$RUNNER_TEMP/stress"
+        git checkout -q --detach 2458348f19178f56d83f7883524fc631cd5f9301
+        cp -r "$RUNNER_TEMP/stress" stress
+        git log --oneline -3
+        git status -s
 
     - name: Set up Go 1.27
       uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
@@ -96,7 +106,7 @@ jobs:
 
     - name: Test Golden Generic
       shell: cmd
-      if: matrix.tree == 'full'
+      if: matrix.tree != 'accessor'
       # We depend on the second service logs to be flushed to disk -
       # hopefulling the unit tests take long enough for this to
       # happen.
@@ -112,19 +122,25 @@ jobs:
 
     - name: Test Golden Windows
       shell: cmd
-      if: matrix.tree == 'full'
+      if: matrix.tree != 'accessor'
       run: |
         echo Running windows specific tests.
         output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
 
     - name: Accessor unit test
-      if: matrix.tree == 'full'
+      if: matrix.tree == 'accessor'
       shell: bash
       env:
         CGO_ENABLED: "1"
       run: |
-        cp stress/readfile/unreadable_windows_test.go.txt accessors/process/unreadable_windows_test.go
-        go test -v -count=1 ./accessors/process/ --tags "velomain server_vql"
+        cp stress/acc_windows_test.go.txt accessors/process/zz_windows_test.go
+        echo "=== with the fix"
+        go test -race -v -count=3 ./accessors/process/ --tags "velomain server_vql" 2>&1 | grep -v "^=== RUN" | head -60
+        echo "=== first version"
+        git checkout 957b9da -- accessors/process/process_address_space_windows.go
+        go test -race -v -count=1 ./accessors/process/ --tags "velomain server_vql" 2>&1 | grep -v "^=== RUN" | head -60
+        git checkout HEAD -- accessors/process/process_address_space_windows.go
+        rm accessors/process/zz_windows_test.go
 
     - name: Repeat
       if: matrix.tree == 'full'
@@ -133,21 +149,25 @@ jobs:
         X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_memory -Count 20
         X:\stress\readfile\run.ps1 -Name both
 
-    - name: Build the other versions
-      if: matrix.tree == 'compare'
+    - name: Build the other version
+      if: matrix.tree == 'accessor'
       shell: bash
       run: |
-        mkdir -p output/second output/first output/master
-        cp output/velociraptor.exe output/second/
-        for v in first:957b9da master:c0f47c0; do
-          git checkout ${v#*:} -- accessors/process
-          git diff --stat HEAD -- accessors/process
-          go run make.go -v WindowsTest
-          cp output/velociraptor.exe output/${v%:*}/
-        done
-        ls -la output/*/
+        mkdir -p output/new output/master
+        cp output/velociraptor.exe output/new/
+        git checkout c0f47c0 -- accessors/process
+        git diff --stat HEAD -- accessors/process
+        go run make.go -v WindowsTest
+        cp output/velociraptor.exe output/master/
 
     - name: Compare
-      if: matrix.tree == 'compare'
+      if: matrix.tree == 'accessor'
       shell: pwsh
-      run: X:\stress\compare.ps1 -Count 5
+      run: X:\stress\compare.ps1 -Count 3
+
+    - name: Overlap
+      if: matrix.tree == 'tests'
+      shell: pwsh
+      run: |
+        X:\stress\overlap.ps1 -Count 40 -Parallel 1
+        X:\stress\overlap.ps1 -Count 40 -Parallel 4

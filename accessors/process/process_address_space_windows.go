@@ -95,11 +95,14 @@ type ProcessReader struct {
 	last_range *process.VMemInfo
 }
 
-func (self *ProcessReader) getRange(offset uint64) *process.VMemInfo {
+// Find the range that covers the offset. If there is none, find the
+// next range after the offset.
+func (self *ProcessReader) getRange(offset uint64) (
+	current_range, next_range *process.VMemInfo) {
 	if self.last_range != nil &&
 		self.last_range.Address <= offset &&
 		offset < self.last_range.Address+self.last_range.Size {
-		return self.last_range
+		return self.last_range, nil
 	}
 
 	// TODO: Is it worth to implement a binary search here?
@@ -109,15 +112,15 @@ func (self *ProcessReader) getRange(offset uint64) *process.VMemInfo {
 		// Does the range cover the require offset?
 		if self.last_range.Address <= offset &&
 			offset < self.last_range.Address+self.last_range.Size {
-			return self.last_range
+			return self.last_range, nil
 		}
 
 		// Use the fact that ranges are sorted to break early.
 		if offset < self.last_range.Address {
-			break
+			return nil, self.last_range
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // Repeat the read operation one page at the time in order to retrieve
@@ -167,8 +170,16 @@ func (self *ProcessReader) Read(buf []byte) (int, error) {
 
 // Read up to the end of the range at the current offset.
 func (self *ProcessReader) readRange(buf []byte) (int, error) {
-	current_range := self.getRange(self.offset)
+	current_range, next_range := self.getRange(self.offset)
 	if current_range == nil {
+		// Zero pad the buffer if the next range starts in it.
+		if next_range != nil &&
+			next_range.Address-self.offset < uint64(len(buf)) {
+			to_read := next_range.Address - self.offset
+			clear(buf[:to_read])
+			self.offset += to_read
+			return int(to_read), nil
+		}
 		return 0, errors.New("Invalid offset")
 	}
 
@@ -271,7 +282,7 @@ type ProcessAccessor struct {
 
 const _ProcessAccessorTag = "_ProcessAccessor"
 
-func (self ProcessAccessor) New(scope vfilter.Scope) (
+func (self *ProcessAccessor) New(scope vfilter.Scope) (
 	accessors.FileSystemAccessor, error) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -327,7 +338,7 @@ func (self ProcessAccessor) New(scope vfilter.Scope) (
 	return result_any.(*ProcessAccessor), nil
 }
 
-func (self ProcessAccessor) Describe() *accessors.AccessorDescriptor {
+func (self *ProcessAccessor) Describe() *accessors.AccessorDescriptor {
 	return &accessors.AccessorDescriptor{
 		Name:        "process",
 		Description: `Access process memory like a file. The Path is taken in the form "/<pid>", i.e. the pid appears as the top level file.`,
@@ -336,21 +347,21 @@ func (self ProcessAccessor) Describe() *accessors.AccessorDescriptor {
 	}
 }
 
-func (self ProcessAccessor) ParsePath(path string) (
+func (self *ProcessAccessor) ParsePath(path string) (
 	*accessors.OSPath, error) {
 	return accessors.NewLinuxOSPath(path)
 }
 
-func (self ProcessAccessor) ReadDir(path string) ([]accessors.FileInfo, error) {
+func (self *ProcessAccessor) ReadDir(path string) ([]accessors.FileInfo, error) {
 	return nil, errors.New("Unable to list all processes, use the pslist() plugin.")
 }
 
-func (self ProcessAccessor) ReadDirWithOSPath(
+func (self *ProcessAccessor) ReadDirWithOSPath(
 	path *accessors.OSPath) ([]accessors.FileInfo, error) {
 	return nil, errors.New("Unable to list all processes, use the pslist() plugin.")
 }
 
-func (self ProcessAccessor) Lstat(filename string) (accessors.FileInfo, error) {
+func (self *ProcessAccessor) Lstat(filename string) (accessors.FileInfo, error) {
 	full_path, err := self.ParsePath(filename)
 	if err != nil {
 		return nil, err
@@ -361,7 +372,7 @@ func (self ProcessAccessor) Lstat(filename string) (accessors.FileInfo, error) {
 	}, nil
 }
 
-func (self ProcessAccessor) LstatWithOSPath(full_path *accessors.OSPath) (
+func (self *ProcessAccessor) LstatWithOSPath(full_path *accessors.OSPath) (
 	accessors.FileInfo, error) {
 
 	return &accessors.VirtualFileInfo{

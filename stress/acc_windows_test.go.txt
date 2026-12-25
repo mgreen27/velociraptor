@@ -1,0 +1,156 @@
+//go:build windows && amd64 && cgo
+
+package process
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"unsafe"
+
+	xwindows "golang.org/x/sys/windows"
+
+	"www.velocidex.com/golang/velociraptor/accessors"
+	"www.velocidex.com/golang/velociraptor/utils"
+	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
+	"www.velocidex.com/golang/velociraptor/vql/windows/process"
+)
+
+const pages4 = 4 * PAGE_SIZE
+
+// Four pages with A, B, C and D. The base is always 64kb aligned.
+func alloc(t *testing.T) (uintptr, []byte) {
+	address, err := xwindows.VirtualAlloc(0, pages4,
+		xwindows.MEM_COMMIT|xwindows.MEM_RESERVE, xwindows.PAGE_READWRITE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := unsafe.Slice((*byte)(unsafe.Pointer(address)), pages4)
+	for i, c := range []string{"A", "B", "C", "D"} {
+		copy(mem[i*PAGE_SIZE:], strings.Repeat(c, PAGE_SIZE))
+	}
+	return address, mem
+}
+
+func protect(t *testing.T, address uintptr, page int, protection uint32) {
+	var old uint32
+	err := xwindows.VirtualProtect(
+		address+uintptr(page*PAGE_SIZE), PAGE_SIZE, protection, &old)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func open(t *testing.T) (accessors.ReadSeekCloser, func()) {
+	scope := vql_subsystem.MakeScope()
+	accessor, err := (&ProcessAccessor{}).New(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := accessor.Open(fmt.Sprintf("/%d", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fd, scope.Close
+}
+
+func TestUnreadablePageInRange(t *testing.T) {
+	address, _ := alloc(t)
+	protect(t, address, 2, xwindows.PAGE_NOACCESS)
+	pages := strings.Repeat("A", PAGE_SIZE) + strings.Repeat("B", PAGE_SIZE) +
+		strings.Repeat("\x00", PAGE_SIZE) + strings.Repeat("D", PAGE_SIZE)
+
+	owner := &openProcess{
+		handle: syscall.Handle(xwindows.CurrentProcess()),
+		ranges: []*process.VMemInfo{{Address: uint64(address), Size: pages4}},
+	}
+	for _, offset := range []int64{0, 100, PAGE_SIZE, 2*PAGE_SIZE + 100} {
+		reader := owner.newReader()
+		_, _ = reader.Seek(int64(address)+offset, io.SeekStart)
+		buf := []byte(strings.Repeat("X", pages4))
+		n, err := reader.Read(buf)
+		if err != nil || string(buf[:n]) != pages[offset:] {
+			t.Errorf("offset %d: n=%d err=%v", offset, n, err)
+		}
+	}
+}
+
+// Read the start of every page like parse_binary() does.
+func TestPagesInOtherRegions(t *testing.T) {
+	for name, first := range map[string]uint32{
+		"no access": xwindows.PAGE_NOACCESS,
+		"guard":     xwindows.PAGE_READWRITE | xwindows.PAGE_GUARD,
+		"read only": xwindows.PAGE_READONLY,
+	} {
+		address, _ := alloc(t)
+		protect(t, address, 0, first)
+		protect(t, address, 2, xwindows.PAGE_READONLY)
+		fd, closer := open(t)
+
+		paged_reader, err := utils.NewPagedReader(
+			utils.MakeReaderAtter(fd), 1024*8, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range []string{"", "B", "C", "D"} {
+			if c == "" {
+				continue
+			}
+			buf := []byte("XXXX")
+			n, err := paged_reader.ReadAt(buf, int64(address)+int64(i*PAGE_SIZE))
+			if err != nil || string(buf[:n]) != strings.Repeat(c, 4) {
+				t.Errorf("%s: page %d: got %q err=%v", name, i, buf[:n], err)
+			}
+		}
+
+		// An address far away from any region is still an error.
+		_, _ = fd.Seek(0x10, io.SeekStart)
+		n, err := fd.Read(make([]byte, 8))
+		if err == nil || n != 0 {
+			t.Errorf("%s: invalid address: n=%d err=%v", name, n, err)
+		}
+		closer()
+	}
+}
+
+// Many readers of the same process at the same time.
+func TestConcurrentReaders(t *testing.T) {
+	scope := vql_subsystem.MakeScope()
+	defer scope.Close()
+
+	accessor, err := (&ProcessAccessor{}).New(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filename := fmt.Sprintf("/%d", os.Getpid())
+	address, _ := alloc(t)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(page int) {
+			defer wg.Done()
+			want := strings.Repeat(string("ABCD"[page]), 100)
+			for j := 0; j < 100; j++ {
+				_, _ = accessor.Lstat(filename)
+				fd, err := accessor.Open(filename)
+				if err != nil {
+					t.Errorf("Open: %v", err)
+					return
+				}
+				_, _ = fd.Seek(int64(address)+int64(page*PAGE_SIZE), io.SeekStart)
+				buf := make([]byte, 100)
+				_, err = io.ReadFull(fd, buf)
+				if err != nil || string(buf) != want {
+					t.Errorf("page %d: err=%v got %q", page, err, buf[:4])
+				}
+				fd.Close()
+			}
+		}(i % 4)
+	}
+	wg.Wait()
+}
