@@ -1,0 +1,9 @@
+LET Boot(D) = format(format="%q", args=D)
+SELECT "file" AS Accessor,
+  read_file(accessor="file", filename="C:", offset=3, length=4) AS Offset3,
+  read_file(accessor="file", filename="C:", offset=3, length=4) AS Again,
+  Boot(D=read_file(accessor="file", filename="C:", length=11)) AS NoOffset,
+  read_file(accessor="raw_file", filename='\\\\.\\C:', offset=3, length=4) AS RawFile,
+  read_file(accessor="ntfs", filename='\\\\.\\C:', offset=3, length=4) AS NTFS,
+  read_file(accessor="ntfs", filename='C:\\$UpCase', offset=2, length=2) != read_file(accessor="ntfs", filename='C:\\$UpCase', length=2) AS NTFSFile
+FROM scope()

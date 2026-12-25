@@ -1,0 +1,1 @@
+SELECT StartOffset, Size, format(format="%.60v", args=[Magic, ]) AS Magic, len(list=TopLevelDirectory) AS Files FROM Artifact.Windows.Forensics.PartitionTable(ImagePath='\\\\.\\PhysicalDrive0')
