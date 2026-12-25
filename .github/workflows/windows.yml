@@ -4,7 +4,7 @@ on:
 
 jobs:
   build:
-    name: raw disk reads in released versions
+    name: raw disk scans in released versions
     runs-on: windows-2022
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -13,4 +13,4 @@ jobs:
 
     - name: Reads
       shell: pwsh
-      run: .\stress\oldraw.ps1
+      run: .\stress\oldraw2.ps1

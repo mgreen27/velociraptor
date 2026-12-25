@@ -1,0 +1,11 @@
+LET Rules = 'rule Boot { strings: $a = "NTFS" condition: $a at 3 }'
+LET Scan(N, Accessor, File, Plugin) = SELECT N AS Scan, Accessor, Rule, String.Offset AS Offset
+  FROM yara(accessor=Accessor, files=File, rules=Rules, number=1000)
+LET ScanX(N, Accessor, File) = SELECT N AS Scan, Accessor, Rule, String.Offset AS Offset
+  FROM yarax(accessor=Accessor, files=File, rules=Rules, number=1000)
+SELECT * FROM chain(
+  a={ SELECT * FROM Scan(N=1, Accessor="raw_file", File='\\\\.\\V:') },
+  b={ SELECT * FROM Scan(N=2, Accessor="offset", File=pathspec(DelegateAccessor="raw_file", DelegatePath='\\\\.\\V:', Path="0")) },
+  c={ SELECT * FROM Scan(N=3, Accessor="file", File="V:") },
+  d={ SELECT * FROM Scan(N=4, Accessor="file", File="V:") },
+  e={ SELECT * FROM ScanX(N=5, Accessor="file", File="V:") })
