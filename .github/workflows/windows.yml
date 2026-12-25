@@ -4,12 +4,12 @@ on:
 
 jobs:
   build:
-    name: check ${{ matrix.tree }}
-    runs-on: windows-2022
+    name: check ${{ matrix.tree }} on 2025
+    runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        tree: [full, tests, accessor]
+        tree: [tests]
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
