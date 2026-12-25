@@ -1,95 +1,152 @@
-# Scratch branch only: Checks read_file() on process memory.
 name: Windows Test
 on:
   workflow_dispatch:
 
 jobs:
-  readfile:
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [v0.77.4, v0.77.6, master, seek, accessor]
-    name: readfile ${{ matrix.variant }}
+  build:
+    name: full ${{ matrix.tree }}
     runs-on: windows-2022
-    timeout-minutes: 40
-    steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-
-    - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-      with:
-        go-version: "^1.27.2"
-        cache: false
-
-    - name: Configure test environment
-      shell: cmd
-      run: |
-        subst X: %CD%
-        mkdir c:\tmp
-
-    - name: Select the version
-      shell: bash
-      run: |
-        case "${{ matrix.variant }}" in
-          v*)
-            cp -r stress /tmp/stress
-            git fetch -q --depth=1 https://github.com/Velocidex/velociraptor.git "refs/tags/${{ matrix.variant }}"
-            git checkout -q -f FETCH_HEAD
-            cp -r /tmp/stress .
-            ;;
-          seek)
-            sed -i 's/fd.Seek(arg.Offset, io.SeekCurrent)/fd.Seek(arg.Offset, io.SeekStart)/' vql/filesystem/filesystem.go
-            ;;
-          accessor)
-            git apply --ignore-whitespace stress/readfile/fix-accessor.patch
-            ;;
-        esac
-        git log -1 --format='%h %s'
-        git diff --stat
-        grep -n "fd.Seek(arg.Offset" vql/filesystem/filesystem.go
-
-    - name: Build
-      shell: bash
-      run: |
-        mkdir -p gui/velociraptor/build output
-        echo '<html></html>' > gui/velociraptor/build/index.html
-        go run make.go -v BasicAssets
-        CGO_ENABLED=1 go build -o output/velociraptor.exe -tags "velomain server_vql extras disable_grpc_modules goexperiment.nojsonv2 release yara disable_gui" -ldflags="-w -s" ./bin/
-
-    - name: Check
-      shell: pwsh
-      run: X:\stress\readfile\run.ps1 -Name ${{ matrix.variant }}
-
-  load:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+        tree: [readfile, both]
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      with:
+        fetch-depth: 50
 
-    - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+    - name: Select the tree
+      shell: bash
+      run: |
+        if [ "${{ matrix.tree }}" = both ]; then
+          git apply --ignore-whitespace stress/readfile/b.patch
+          git apply --ignore-whitespace stress/readfile/tests.patch
+        fi
+        git status -s
+
+    - name: Set up Go 1.27
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
       with:
         go-version: "^1.27.2"
+
+        # Caching seems to really slow down the build due to the time
+        # taken to save the cache.
         cache: false
+      id: go
+
+    - name: Check Plugin Versions
+      shell: bash
+      if: always()
+      # Check the last 3 commits for API changes.
+      run: |
+        pip install pyyaml
+        python3 -X utf8 ./scripts/check_versions.py 3
 
     - name: Configure test environment
       shell: cmd
+      if: always()
       run: |
+        echo %PATH%
+        echo %GOPATH%
         subst X: %CD%
+        mklink c:\Users\link c:\Windows
+        mkdir "C:\Program Files\Velociraptor"
         mkdir c:\tmp
+        mkdir c:\adstest\test
+        echo "This is a test of a folder ADS! Its resident too!" > c:\adstest\test:test.txt
+        echo Hello > C:\hello.txt
+        echo HelloADS > C:\hello.txt:myads
+        fsutil file setshortname C:\hello.txt hi.txt
+        wevtutil.exe cl System
+        sc.exe create TestingDetection1 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 1"
+        echo "VSStest" > c:\Users\test.txt
+        echo "VSStest2" > c:\Users\test2.txt
+        regedit /S artifacts/testdata/windows/init.reg
 
     - name: Build
+      if: success()
       shell: bash
       run: |
         go run make.go -v BasicAssets
         go run make.go -v WindowsTest
 
-    - name: Live test, 4 at a time
-      shell: pwsh
-      run: X:\stress\repeat.ps1 -Dir X:\stress\live_only\ -Filter yara -Count 40 -Parallel 4
+    - name: Prepare second stage
+      if: success()
+      shell: cmd
+      # We have to wait a short time between the service creation
+      # event to be flushed to disk. Hopefully building the test
+      # binary takes long enough.
 
-    - name: Live test, 8 at a time
+      # Creating a second service - in the end we have
+      # TestingDetection2 in current logs, TestingDetection1 in
+      # previously cleared logs (but in VSS).
+      run: |
+        vssadmin create shadow /for=c:
+        echo "VSStest2 with more data" > c:\Users\test2.txt
+        echo Clearing the event logs
+        wevtutil.exe cl System
+        wevtutil.exe cl security
+
+        echo Create second service.
+        sc.exe create TestingDetection2 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 2"
+
+    - name: Test
+      shell: bash
+      if: success()
+      env:
+        # Disable CGO for building tests - it takes too long and it is
+        # not needed (mainly disables Yara building again).
+        CGO_ENABLED: "0"
+
+      run: |
+        # Only run short tests on CI because the CI machines are slow
+        go test -short -v ./... --tags "velomain server_vql" -p 2
+
+    - name: Test Golden Generic
+      shell: cmd
+      if: success()
+      # We depend on the second service logs to be flushed to disk -
+      # hopefulling the unit tests take long enough for this to
+      # happen.
+
+      # Create a second VSS right before testing - in most cases the
+      # second VSS is identical to C: and VSS artifacts should
+      # **always** prefer to emit C: based locations over VSS paths.
+      run: |
+        vssadmin create shadow /for=c:
+
+        echo Running OS generic tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Test Golden Windows
+      shell: cmd
+      if: success()
+      run: |
+        echo Running windows specific tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Without the fix
+      if: matrix.tree == 'readfile'
       shell: pwsh
-      run: X:\stress\repeat.ps1 -Dir X:\stress\live_only\ -Filter yara -Count 40 -Parallel 8
+      run: |
+        (Get-Content -Raw X:\vql\filesystem\filesystem.go).Replace('fd.Seek(arg.Offset, io.SeekStart)', 'fd.Seek(arg.Offset, io.SeekCurrent)') | Set-Content -NoNewline X:\vql\filesystem\filesystem.go
+        git diff --stat
+        go run make.go -v WindowsTest
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_memory -Count 1
+
+    - name: Accessor unit test
+      if: matrix.tree == 'both'
+      shell: bash
+      env:
+        CGO_ENABLED: "1"
+      run: |
+        cp stress/readfile/unreadable_windows_test.go.txt accessors/process/unreadable_windows_test.go
+        go test -v -count=1 ./accessors/process/ --tags "velomain server_vql"
+
+    - name: Repeat
+      if: matrix.tree == 'both'
+      shell: pwsh
+      run: |
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_memory -Count 20
+        X:\stress\readfile\run.ps1 -Name both

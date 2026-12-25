@@ -1,0 +1,366 @@
+diff --git a/artifacts/testdata/server/testcases/yara.in.yaml b/artifacts/testdata/server/testcases/yara.in.yaml
+index 5bd2a13..90195eb 100644
+--- a/artifacts/testdata/server/testcases/yara.in.yaml
++++ b/artifacts/testdata/server/testcases/yara.in.yaml
+@@ -38,6 +38,28 @@ Parameters:
+        condition: $a
+     }
+ 
++  notepadSig: |
++    rule DosHeader {
++       strings: $a = "This program cannot be run in DOS mode"
++       condition: $a
++    }
++
++    rule SectionName {
++       strings: $a = ".text"
++       condition: $a
++    }
++
++  ProcessMapping: |
++    remappings:
++      - type: mount
++        from:
++          accessor: sparse
++          path_type: pathspec
++          prefix: %q
++        on:
++          accessor: process
++          prefix: /9604
++
+ Queries:
+ 
+   # Check the yara plugin works. For large block size the entire file
+@@ -127,6 +149,16 @@ Queries:
+        DelegateAccessor="data",
+        DelegatePath=base64decode(string="H4sIAAAAAAAC/+3BoREAIAwEsDWxCKji6P3+AscUSbJqDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4OvcyjwPsrMCLEucAAA=")))
+ 
++  # The same file as a compressed member of a zip file.
++  - |
++    LET ZipFile <= pathspec(
++       DelegateAccessor="data",
++       DelegatePath=base64decode(string="UEsDBBQAAAAIAAAAIVCyswIsRAAAAEucAAAIAAAAdGVzdC5odmXtwaERACAMBLA1sQio4uj9/gLHFEmyag8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAODr3Mo8D1BLAQIUAxQAAAAIAAAAIVCyswIsRAAAAEucAAAIAAAAAAAAAAAAAACAAQAAAAB0ZXN0Lmh2ZVBLBQYAAAAAAQABADYAAABqAAAAAAA="),
++       Path="test.hve")
++
++  - |
++    SELECT String.Offset, str(str=String.Data) AS Hit
++    FROM yara(rules=hiveSig, accessor="zip", files=ZipFile)
+ 
+   # For "file" accessors we mmap the file and so blocksize is
+   # ignored. This should work as above.
+@@ -297,6 +329,10 @@ Queries:
+        DelegateAccessor="data",
+        DelegatePath=base64decode(string="H4sIAAAAAAAC/+3BoREAIAwEsDWxCKji6P3+AscUSbJqDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4OvcyjwPsrMCLEucAAA=")))
+ 
++  - |
++    SELECT String.Offset, str(str=String.Data) AS Hit
++    FROM yarax(rules=hiveSig, dll_path=Lmd, accessor="zip", files=ZipFile)
++
+   # In sparse files, offsets are relative to the start of the file.
+   - |
+     SELECT Rule, String.Offset, str(str=String.Data) AS Hit
+@@ -334,3 +370,48 @@ Queries:
+     FROM yarax(rules=imphashSig, accessor="file",
+     dll_path=Lmd,
+     files=srcDir+"/artifacts/testdata/files/3DBuilder.ResourceResolver.exe")
++
++  # Scan process memory. This is the dump from pe_dump.in.yaml and not
++  # a running process, so the results are the same on any platform. We
++  # map two memory regions of notepad.exe with a gap between them: The
++  # PE header and the .rdata section.
++  - |
++    LET NotepadMemory <= pathspec(
++       path_type="pathspec",
++       Path=[dict(Offset=140702188961792, Length=4096),
++             dict(Offset=140702189121536, Length=40960)],
++       DelegateAccessor="ranged",
++       DelegatePath=pathspec(
++          path_type="pathspec",
++          Path=dict(jsonl='''
++            {"file_offset":6528,"original_offset":140702188961792,"file_length":4096,"length":4096}
++            {"file_offset":166272,"original_offset":140702189121536,"file_length":40960,"length":40960}
++          '''),
++          DelegateAccessor="file",
++          DelegatePath=srcDir+"/artifacts/testdata/files/memory/9604"))
++
++  - LET _ <= remap(config=format(format=ProcessMapping, args=NotepadMemory))
++
++  # The limit is for the entire process, not for each memory region,
++  # and the offsets are addresses in the process.
++  - |
++    SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++           str(str=String.Data) AS Hit
++    FROM yara(rules=notepadSig, number=1, accessor="process", files="/9604")
++
++  - |
++    SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++           str(str=String.Data) AS Hit
++    FROM yara(rules=notepadSig, number=3, accessor="process", files="/9604")
++
++  - |
++    SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++           str(str=String.Data) AS Hit
++    FROM yarax(rules=notepadSig, number=1, dll_path=Lmd,
++    accessor="process", files="/9604")
++
++  - |
++    SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++           str(str=String.Data) AS Hit
++    FROM yarax(rules=notepadSig, number=3, dll_path=Lmd,
++    accessor="process", files="/9604")
+diff --git a/artifacts/testdata/server/testcases/yara.out.yaml b/artifacts/testdata/server/testcases/yara.out.yaml
+index 1560174..8f6e485 100644
+--- a/artifacts/testdata/server/testcases/yara.out.yaml
++++ b/artifacts/testdata/server/testcases/yara.out.yaml
+@@ -242,6 +242,24 @@ Output: [
+  }
+ ]
+ 
++# The same file as a compressed member of a zip file.
++Query: LET ZipFile <= pathspec(
++   DelegateAccessor="data",
++   DelegatePath=base64decode(string="UEsDBBQAAAAIAAAAIVCyswIsRAAAAEucAAAIAAAAdGVzdC5odmXtwaERACAMBLA1sQio4uj9/gLHFEmyag8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAODr3Mo8D1BLAQIUAxQAAAAIAAAAIVCyswIsRAAAAEucAAAIAAAAAAAAAAAAAACAAQAAAAB0ZXN0Lmh2ZVBLBQYAAAAAAQABADYAAABqAAAAAAA="),
++   Path="test.hve")
++
++Output: []
++
++Query: SELECT String.Offset, str(str=String.Data) AS Hit
++FROM yara(rules=hiveSig, accessor="zip", files=ZipFile)
++
++Output: [
++ {
++  "String.Offset": 40004,
++  "Hit": "program"
++ }
++]
++
+ # For "file" accessors we mmap the file and so blocksize is
+ # ignored. This should work as above.
+ Query: SELECT String.Offset, str(str=String.Data) AS Hit
+@@ -684,6 +702,16 @@ Output: [
+  }
+ ]
+ 
++Query: SELECT String.Offset, str(str=String.Data) AS Hit
++FROM yarax(rules=hiveSig, dll_path=Lmd, accessor="zip", files=ZipFile)
++
++Output: [
++ {
++  "String.Offset": 40004,
++  "Hit": "program"
++ }
++]
++
+ # In sparse files, offsets are relative to the start of the file.
+ Query: SELECT Rule, String.Offset, str(str=String.Data) AS Hit
+ FROM yarax(rules=manyRules, number=10, context=1, dll_path=Lmd,
+@@ -767,3 +795,98 @@ Output: [
+  }
+ ]
+ 
++# Scan process memory. This is the dump from pe_dump.in.yaml and not
++# a running process, so the results are the same on any platform. We
++# map two memory regions of notepad.exe with a gap between them: The
++# PE header and the .rdata section.
++Query: LET NotepadMemory <= pathspec(
++   path_type="pathspec",
++   Path=[dict(Offset=140702188961792, Length=4096),
++         dict(Offset=140702189121536, Length=40960)],
++   DelegateAccessor="ranged",
++   DelegatePath=pathspec(
++      path_type="pathspec",
++      Path=dict(jsonl='''
++        {"file_offset":6528,"original_offset":140702188961792,"file_length":4096,"length":4096}
++        {"file_offset":166272,"original_offset":140702189121536,"file_length":40960,"length":40960}
++      '''),
++      DelegateAccessor="file",
++      DelegatePath=srcDir+"/artifacts/testdata/files/memory/9604"))
++
++Output: []
++
++Query: LET _ <= remap(config=format(format=ProcessMapping, args=NotepadMemory))
++Output: []
++
++# The limit is for the entire process, not for each memory region,
++# and the offsets are addresses in the process.
++Query: SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++       str(str=String.Data) AS Hit
++FROM yara(rules=notepadSig, number=1, accessor="process", files="/9604")
++
++Output: [
++ {
++  "Rule": "DosHeader",
++  "Address": "0x7ff7c7fe004e",
++  "Hit": "This program cannot be run in DOS mode"
++ }
++]
++
++Query: SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++       str(str=String.Data) AS Hit
++FROM yara(rules=notepadSig, number=3, accessor="process", files="/9604")
++
++Output: [
++ {
++  "Rule": "DosHeader",
++  "Address": "0x7ff7c7fe004e",
++  "Hit": "This program cannot be run in DOS mode"
++ },
++ {
++  "Rule": "SectionName",
++  "Address": "0x7ff7c7fe0208",
++  "Hit": ".text"
++ },
++ {
++  "Rule": "SectionName",
++  "Address": "0x7ff7c800c5c0",
++  "Hit": ".text"
++ }
++]
++
++Query: SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++       str(str=String.Data) AS Hit
++FROM yarax(rules=notepadSig, number=1, dll_path=Lmd,
++accessor="process", files="/9604")
++
++Output: [
++ {
++  "Rule": "DosHeader",
++  "Address": "0x7ff7c7fe004e",
++  "Hit": "This program cannot be run in DOS mode"
++ }
++]
++
++Query: SELECT Rule, format(format="%#x", args=String.Offset) AS Address,
++       str(str=String.Data) AS Hit
++FROM yarax(rules=notepadSig, number=3, dll_path=Lmd,
++accessor="process", files="/9604")
++
++Output: [
++ {
++  "Rule": "DosHeader",
++  "Address": "0x7ff7c7fe004e",
++  "Hit": "This program cannot be run in DOS mode"
++ },
++ {
++  "Rule": "SectionName",
++  "Address": "0x7ff7c7fe0208",
++  "Hit": ".text"
++ },
++ {
++  "Rule": "SectionName",
++  "Address": "0x7ff7c800c5c0",
++  "Hit": ".text"
++ }
++]
++
+diff --git a/artifacts/testdata/windows/yara.in.yaml b/artifacts/testdata/windows/yara.in.yaml
+index 1b161fc..303bc76 100644
+--- a/artifacts/testdata/windows/yara.in.yaml
++++ b/artifacts/testdata/windows/yara.in.yaml
+@@ -1,3 +1,15 @@
++Parameters:
++  processRules: |
++    rule A {
++       strings: $a = "YaraTestA" ascii wide
++       condition: $a
++    }
++
++    rule B {
++       strings: $a = "YaraTestB" ascii wide
++       condition: $a
++    }
++
+ Queries:
+   # Make sure we can read the raw device with a yara scan. This has to
+   # have at least one hit fairly quickly.
+@@ -7,3 +19,34 @@ Queries:
+   # Support reading raw devices with file and ntfs accessors
+   - |
+       SELECT Rule, File.FullPath, String.Name FROM yara(files='C:', accessor='ntfs', rules='rule X { strings: $a=\"FILE\" condition: any of them}') LIMIT 1
++
++  # Scan a running process with proc_yara(). We start ping.exe with our
++  # test strings in its environment and scan it as soon as it prints
++  # something. The LIMIT below stops it again.
++  - |
++      LET Process = SELECT Pid FROM foreach(
++        row={
++          SELECT * FROM execve(sep="\n",
++             argv=["ping.exe", "-n", "30", "127.0.0.1"],
++             env=dict(YaraTest="YaraTestA YaraTestB YaraTestA YaraTestB"))
++        }, query={
++          SELECT Pid FROM pslist()
++          WHERE Ppid = getpid() AND Name =~ "ping"
++        })
++
++  # We stop after the number of hits we asked for. Hits are counted
++  # across all the rules, in the order the rules are declared.
++  - |
++      SELECT {
++          SELECT Rule, regex_replace(source=String.Data, re="\\x00", replace="") AS Hit
++          FROM proc_yara(pid=Pid, rules=processRules, number=1)
++        } AS OneHit, {
++          SELECT Rule
++          FROM proc_yara(pid=Pid, rules=processRules, number=2)
++        } AS TwoHits, {
++          SELECT Rule
++          FROM proc_yara(pid=Pid, rules=processRules, number=1000)
++          GROUP BY Rule
++        } AS AllRules
++      FROM Process
++      LIMIT 1
+diff --git a/artifacts/testdata/windows/yara.out.yaml b/artifacts/testdata/windows/yara.out.yaml
+index 2201148..d8f7197 100644
+--- a/artifacts/testdata/windows/yara.out.yaml
++++ b/artifacts/testdata/windows/yara.out.yaml
+@@ -21,3 +21,51 @@ Output: [
+  }
+ ]
+ 
++# Scan a running process with proc_yara(). We start ping.exe with our
++# test strings in its environment and scan it as soon as it prints
++# something. The LIMIT below stops it again.
++Query: LET Process = SELECT Pid FROM foreach(
++  row={
++    SELECT * FROM execve(sep="\n",
++       argv=["ping.exe", "-n", "30", "127.0.0.1"],
++       env=dict(YaraTest="YaraTestA YaraTestB YaraTestA YaraTestB"))
++  }, query={
++    SELECT Pid FROM pslist()
++    WHERE Ppid = getpid() AND Name =~ "ping"
++  })
++
++Output: []
++
++# We stop after the number of hits we asked for. Hits are counted
++# across all the rules, in the order the rules are declared.
++Query: SELECT {
++    SELECT Rule, regex_replace(source=String.Data, re="\\x00", replace="") AS Hit
++    FROM proc_yara(pid=Pid, rules=processRules, number=1)
++  } AS OneHit, {
++    SELECT Rule
++    FROM proc_yara(pid=Pid, rules=processRules, number=2)
++  } AS TwoHits, {
++    SELECT Rule
++    FROM proc_yara(pid=Pid, rules=processRules, number=1000)
++    GROUP BY Rule
++  } AS AllRules
++FROM Process
++LIMIT 1
++
++Output: [
++ {
++  "OneHit": {
++   "Rule": "A",
++   "Hit": "YaraTestA"
++  },
++  "TwoHits": [
++   "A",
++   "A"
++  ],
++  "AllRules": [
++   "A",
++   "B"
++  ]
++ }
++]
++
