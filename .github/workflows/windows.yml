@@ -4,12 +4,16 @@ on:
 
 jobs:
   build:
-    name: PR 5319 head, copy ${{ matrix.n }}
-    runs-on: windows-2022
+    name: lru fix, ${{ matrix.tree }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4]
+        include:
+        - tree: golden
+          os: windows-2022
+        - tree: lru
+          os: windows-2022
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -61,6 +65,7 @@ jobs:
       run: |
         go run make.go -v BasicAssets
         go run make.go -v WindowsTest
+        mkdir -p output/fix && cp output/velociraptor.exe output/fix/
 
     - name: Prepare second stage
       if: success()
@@ -82,28 +87,16 @@ jobs:
         echo Create second service.
         sc.exe create TestingDetection2 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 2"
 
-    - name: Test
+    - name: Go tests
+      if: matrix.tree == 'golden'
       shell: bash
-      if: success()
-      env:
-        # Disable CGO for building tests - it takes too long and it is
-        # not needed (mainly disables Yara building again).
-        CGO_ENABLED: "0"
-
       run: |
-        # Only run short tests on CI because the CI machines are slow
-        go test -short -v ./... --tags "velomain server_vql" -p 2
+        go test -race -count=1 --tags "velomain server_vql" ./vql/common/ ./vql/tools/lru/ ./third_party/cache/
+        go test -short ./... --tags "velomain server_vql" -p 2
 
     - name: Test Golden Generic
+      if: always() && matrix.tree == 'golden'
       shell: cmd
-      if: always()
-      # We depend on the second service logs to be flushed to disk -
-      # hopefulling the unit tests take long enough for this to
-      # happen.
-
-      # Create a second VSS right before testing - in most cases the
-      # second VSS is identical to C: and VSS artifacts should
-      # **always** prefer to emit C: based locations over VSS paths.
       run: |
         vssadmin create shadow /for=c:
 
@@ -111,25 +104,23 @@ jobs:
         output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
 
     - name: Test Golden Windows
+      if: always() && matrix.tree == 'golden'
       shell: cmd
-      if: always()
       run: |
         echo Running windows specific tests.
         output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
 
-    - name: Upload Build Artifacts
-      if: always()
+    - name: Build master
+      if: matrix.tree == 'lru'
       shell: bash
       run: |
-        mkdir -p artifact_output/windows/
-        cp artifacts/testdata/windows/*.out* artifact_output/windows/
+        mkdir -p output/master
+        go build -o output/clock.exe ./stress/clock
+        git show 59cb7b7:vql/common/lru.go > vql/common/lru.go || git checkout 59cb7b7 -- vql/common/lru.go
+        git diff --stat HEAD | cat
+        go run make.go -v WindowsTest > /dev/null 2>&1; cp output/velociraptor.exe output/master/
 
-        mkdir -p artifact_output/server/
-        cp artifacts/testdata/server/testcases/*.out* artifact_output/server/
-
-    - name: StoreBinaries
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-      if: always()
-      with:
-        name: artifact-${{ matrix.n }}
-        path: artifact_output
+    - name: Compare
+      if: matrix.tree == 'lru'
+      shell: pwsh
+      run: X:\stress\lrurun.ps1

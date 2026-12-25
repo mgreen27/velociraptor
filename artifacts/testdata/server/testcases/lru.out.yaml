@@ -13,3 +13,19 @@ Output: [
  }
 ]
 
+# Message 9 was added last, but now it is the one that was not used
+# for the longest time - so a new message should replace it.
+Query: SELECT get(item=Cache, field="7") AS Used, set(item=Cache, field="10", value="Message 10") AS Set, get(item=Cache, field="9") AS Expired, get(item=Cache, field="@Dump") AS Items FROM scope()
+Output: [
+ {
+  "Used": "Message 7",
+  "Set": {},
+  "Expired": null,
+  "Items": {
+   "10": "Message 10",
+   "7": "Message 7",
+   "8": "Message 8"
+  }
+ }
+]
+
