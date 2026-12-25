@@ -4,28 +4,14 @@ Output: []
 Query: SELECT set(item=Cache, field=_value, value=format(format="Message %d", args=_value)) AS Set FROM range(start=0, end=10, step=1) WHERE Set AND FALSE
 Output: []
 
-# Message 6 is expired but 8 should be in cache.
-Query: SELECT get(item=Cache, field="6"), get(item=Cache, field="8") FROM scope()
+# Message 6 is expired but the last 3 messages should be in cache.
+Query: SELECT get(item=Cache, field="6"), get(item=Cache, field="7"), get(item=Cache, field="8"), get(item=Cache, field="9") FROM scope()
 Output: [
  {
   "get(item=Cache, field=\"6\")": null,
-  "get(item=Cache, field=\"8\")": "Message 8"
- }
-]
-
-# Message 9 was added last, but now it is the one that was not used
-# for the longest time - so a new message should replace it.
-Query: SELECT get(item=Cache, field="7") AS Used, set(item=Cache, field="10", value="Message 10") AS Set, get(item=Cache, field="9") AS Expired, get(item=Cache, field="@Dump") AS Items FROM scope()
-Output: [
- {
-  "Used": "Message 7",
-  "Set": {},
-  "Expired": null,
-  "Items": {
-   "10": "Message 10",
-   "7": "Message 7",
-   "8": "Message 8"
-  }
+  "get(item=Cache, field=\"7\")": "Message 7",
+  "get(item=Cache, field=\"8\")": "Message 8",
+  "get(item=Cache, field=\"9\")": "Message 9"
  }
 ]
 

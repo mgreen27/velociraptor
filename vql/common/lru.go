@@ -2,9 +2,11 @@ package common
 
 import (
 	"context"
+	"sync/atomic"
+	"time"
 
 	"github.com/Velocidex/ordereddict"
-	"www.velocidex.com/golang/velociraptor/third_party/cache"
+	"github.com/Velocidex/ttlcache/v2"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	vfilter "www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -12,23 +14,33 @@ import (
 )
 
 type LRUCache struct {
-	lru *cache.LRUCache
+	lru *ttlcache.Cache
+
+	// How many times an item was set.
+	count atomic.Int64
 }
 
 // Setter protocol allows VQL set() to be used
 func (self *LRUCache) Set(key string, value interface{}) {
-	self.lru.Set(key, value)
+	// The cache evicts the item with the earliest expiry time. The
+	// Windows clock is coarse, so items that are set quickly one
+	// after the other can have the same expiry time. Add a
+	// nanosecond each time to keep them in order.
+	ttl := time.Hour + time.Duration(self.count.Add(1))
+	_ = self.lru.SetWithTTL(key, value, ttl)
 }
 
 func (self *LRUCache) Len() int {
-	return int(self.lru.Length())
+	return int(self.lru.GetMetrics().Size)
 }
 
-// Items are ordered from the most to the least recently used.
 func (self *LRUCache) Dump() *ordereddict.Dict {
 	res := ordereddict.NewDict()
-	for _, item := range self.lru.Items() {
-		res.Set(item.Key, item.Value)
+	for _, key := range self.lru.GetKeys() {
+		v, err := self.lru.Get(key)
+		if err == nil {
+			res.Set(key, v)
+		}
 	}
 	return res
 }
@@ -71,11 +83,11 @@ func (self LRUFunction) Associative(
 	case "@Len":
 		return cache.Len(), true
 	case "@Metrics":
-		return cache.lru.Stats(), true
+		return cache.lru.GetMetrics(), true
 	}
 
-	res, pres := cache.lru.Get(key)
-	if pres {
+	res, err := cache.lru.Get(key)
+	if err == nil {
 		return res, true
 	}
 
@@ -106,13 +118,25 @@ func (self LRUFunction) Call(ctx context.Context, scope vfilter.Scope,
 		return vfilter.Null{}
 	}
 
+	result := &LRUCache{
+		lru: ttlcache.NewCache(),
+	}
+	_ = result.lru.SetTTL(time.Hour)
+	err = scope.AddDestructor(func() {
+		result.lru.Close()
+	})
+	if err != nil {
+		result.lru.Close()
+		scope.Log("lru: %s", err.Error())
+		return vfilter.Null{}
+	}
+
 	if arg.Size <= 0 {
 		arg.Size = 1000
 	}
+	result.lru.SetCacheSizeLimit(int(arg.Size))
 
-	return &LRUCache{
-		lru: cache.NewLRUCache(arg.Size),
-	}
+	return result
 }
 
 type _LRUBoolProtocol struct{}
