@@ -612,22 +612,16 @@ func (self *ClientEventTable) Load_from_file_(
 // hopefully only a few times instead of for each modification.
 func (self *ClientEventTable) startLoadFileLoop(
 	ctx context.Context,
-	wg *sync.WaitGroup, config_obj *config_proto.Config) error {
-	defer wg.Done()
+	config_obj *config_proto.Config,
+	notifier services.Notifier,
+	notification <-chan bool, remove func()) {
 
-	notifier, err := services.GetNotifier(config_obj)
-	if err != nil {
-		return err
-	}
-
-	// Debounce file load through the notifier.
-	notification, remove := notifier.ListenForNotification(loadFileQueue(config_obj))
-	defer remove()
+	defer func() { remove() }()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 
 			// Debounced file load notification.
 		case <-notification:
@@ -645,12 +639,12 @@ func (self *ClientEventTable) startLoadFileLoop(
 	}
 }
 
-// Main loop.
+// Starts the main loop. All the subscriptions are in place when this
+// returns: a change is only delivered to current listeners so it would
+// be missed otherwise.
 func (self *ClientEventTable) Start(
 	ctx context.Context,
-	wg *sync.WaitGroup, config_obj *config_proto.Config) (err error) {
-
-	defer wg.Done()
+	wg *sync.WaitGroup, config_obj *config_proto.Config) error {
 
 	logger := logging.GetLogger(config_obj, &logging.FrontendComponent)
 	logger.Info("<green>Starting</> Client Monitoring Service for %v",
@@ -660,43 +654,59 @@ func (self *ClientEventTable) Start(
 		return err
 	}
 
+	notifier, err := services.GetNotifier(config_obj)
+	if err != nil {
+		return err
+	}
+
+	// Debounce file load through the notifier.
+	notification, remove := notifier.ListenForNotification(
+		loadFileQueue(config_obj))
+
 	wg.Add(1)
 	go func() {
-		err1 := self.startLoadFileLoop(ctx, wg, config_obj)
-		if err1 != nil && err == nil {
-			err = err1
-		}
+		defer wg.Done()
+
+		self.startLoadFileLoop(
+			ctx, config_obj, notifier, notification, remove)
 	}()
 
 	events, cancel := journal.Watch(
 		ctx, artifacts.ARTIFACT_MODIFICATION,
 		"client_monitoring_service")
-	defer cancel()
 
 	metadata_mod_event, metadata_mod_event_cancel := journal.Watch(
 		ctx, artifacts.CLIENT_METADATA_MODIFICATION,
 		"client_monitoring_service")
-	defer metadata_mod_event_cancel()
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer cancel()
+		defer metadata_mod_event_cancel()
 
-		case event, ok := <-metadata_mod_event:
-			if !ok {
-				return nil
+		for {
+			select {
+			case <-ctx.Done():
+				return
+
+			case event, ok := <-metadata_mod_event:
+				if !ok {
+					return
+				}
+				self.ProcessServerMetadataModificationEvent(
+					ctx, config_obj, event)
+
+			case event, ok := <-events:
+				if !ok {
+					return
+				}
+				self.ProcessArtifactModificationEvent(ctx, config_obj, event)
 			}
-			self.ProcessServerMetadataModificationEvent(
-				ctx, config_obj, event)
-
-		case event, ok := <-events:
-			if !ok {
-				return nil
-			}
-			self.ProcessArtifactModificationEvent(ctx, config_obj, event)
 		}
-	}
+	}()
+
+	return nil
 }
 
 // Runs at frontend start to initialize the client monitoring table.
@@ -710,14 +720,11 @@ func NewClientMonitoringService(
 		config_obj: config_obj,
 	}
 
-	wg.Add(1)
-	go func() {
-		err := event_table.Start(ctx, wg, config_obj)
-		if err != nil {
-			logger := logging.GetLogger(config_obj, &logging.FrontendComponent)
-			logger.Error("NewClientMonitoringService: %v", err)
-		}
-	}()
+	err := event_table.Start(ctx, wg, config_obj)
+	if err != nil {
+		logger := logging.GetLogger(config_obj, &logging.FrontendComponent)
+		logger.Error("NewClientMonitoringService: %v", err)
+	}
 
 	return event_table, event_table.LoadFromFile(ctx, config_obj)
 }
