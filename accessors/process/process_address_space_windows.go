@@ -144,10 +144,29 @@ func (self *ProcessReader) readDistinctPages(buf []byte) (int, error) {
 	return len(buf), nil
 }
 
+// Fill the entire buffer if possible: Callers like parse_binary() read
+// one block at the time and take a short read as the end of the file.
 func (self *ProcessReader) Read(buf []byte) (int, error) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 
+	total := 0
+	for total < len(buf) {
+		n, err := self.readRange(buf[total:])
+		if err != nil {
+			if total == 0 {
+				return 0, err
+			}
+			break
+		}
+		total += n
+	}
+
+	return total, nil
+}
+
+// Read up to the end of the range at the current offset.
+func (self *ProcessReader) readRange(buf []byte) (int, error) {
 	current_range := self.getRange(self.offset)
 	if current_range == nil {
 		return 0, errors.New("Invalid offset")

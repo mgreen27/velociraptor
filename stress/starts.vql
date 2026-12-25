@@ -1,0 +1,6 @@
+LET Profile = '''[["V",0,[["V",0,"uint64"]]]]'''
+LET Regions <= SELECT Address, Size, State, Type, Protection, MappingName FROM vad(pid=int(int=TargetPid))
+SELECT Address, Size, State, Type, Protection, MappingName,
+       parse_binary(accessor="process", filename=TargetPid, offset=Address, profile=Profile, struct="V").V AS Parsed,
+       parse_binary(accessor="data", filename=read_file(accessor="process", filename=TargetPid, offset=Address, length=8), profile=Profile, struct="V").V AS Expected
+FROM Regions

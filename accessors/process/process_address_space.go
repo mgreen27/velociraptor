@@ -79,7 +79,7 @@ func (self *ProcessReader) readDistinctPages(buf []byte) (int, error) {
 		}
 
 		_, err := self.handle.ReadAt(buf[start:end], self.offset)
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil {
 			clear(buf[start:end])
 		}
 
@@ -90,10 +90,29 @@ func (self *ProcessReader) readDistinctPages(buf []byte) (int, error) {
 	return len(buf), nil
 }
 
+// Fill the entire buffer if possible: Callers like parse_binary() read
+// one block at the time and take a short read as the end of the file.
 func (self *ProcessReader) Read(buf []byte) (int, error) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 
+	total := 0
+	for total < len(buf) {
+		n, err := self.readRange(buf[total:])
+		if err != nil {
+			if total == 0 {
+				return 0, err
+			}
+			break
+		}
+		total += n
+	}
+
+	return total, nil
+}
+
+// Read up to the end of the range at the current offset.
+func (self *ProcessReader) readRange(buf []byte) (int, error) {
 	current_range, next_range := uploads.GetNextRange(self.offset, self.ranges)
 	// Current offset is inside the range.
 	if current_range != nil {
@@ -112,7 +131,7 @@ func (self *ProcessReader) Read(buf []byte) (int, error) {
 		// a reader asks to read from a memory region that contains
 		// no data, we never return an error - just zero pad those
 		// regions.
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil {
 			return self.readDistinctPages(buf[:to_read])
 		}
 

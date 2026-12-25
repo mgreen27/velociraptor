@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [both]
+        tree: [full, compare]
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -84,7 +84,7 @@ jobs:
 
     - name: Test
       shell: bash
-      if: success()
+      if: matrix.tree == 'full'
       env:
         # Disable CGO for building tests - it takes too long and it is
         # not needed (mainly disables Yara building again).
@@ -96,7 +96,7 @@ jobs:
 
     - name: Test Golden Generic
       shell: cmd
-      if: success()
+      if: matrix.tree == 'full'
       # We depend on the second service logs to be flushed to disk -
       # hopefulling the unit tests take long enough for this to
       # happen.
@@ -112,13 +112,13 @@ jobs:
 
     - name: Test Golden Windows
       shell: cmd
-      if: success()
+      if: matrix.tree == 'full'
       run: |
         echo Running windows specific tests.
         output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
 
     - name: Accessor unit test
-      if: matrix.tree == 'both'
+      if: matrix.tree == 'full'
       shell: bash
       env:
         CGO_ENABLED: "1"
@@ -127,8 +127,27 @@ jobs:
         go test -v -count=1 ./accessors/process/ --tags "velomain server_vql"
 
     - name: Repeat
-      if: matrix.tree == 'both'
+      if: matrix.tree == 'full'
       shell: pwsh
       run: |
         X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_memory -Count 20
         X:\stress\readfile\run.ps1 -Name both
+
+    - name: Build the other versions
+      if: matrix.tree == 'compare'
+      shell: bash
+      run: |
+        mkdir -p output/second output/first output/master
+        cp output/velociraptor.exe output/second/
+        for v in first:957b9da master:c0f47c0; do
+          git checkout ${v#*:} -- accessors/process
+          git diff --stat HEAD -- accessors/process
+          go run make.go -v WindowsTest
+          cp output/velociraptor.exe output/${v%:*}/
+        done
+        ls -la output/*/
+
+    - name: Compare
+      if: matrix.tree == 'compare'
+      shell: pwsh
+      run: X:\stress\compare.ps1 -Count 5
