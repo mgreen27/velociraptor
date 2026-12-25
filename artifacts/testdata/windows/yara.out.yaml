@@ -22,13 +22,14 @@ Output: [
 ]
 
 # Scan a running process with proc_yara(). We start ping.exe with our
-# test strings in its environment and scan it as soon as it prints
-# something. The LIMIT below stops it again.
+# test strings in its environment and scan it when it prints the first
+# line. The LIMIT below stops it again.
 Query: LET Process = SELECT Pid FROM foreach(
   row={
     SELECT * FROM execve(sep="\n",
        argv=["ping.exe", "-n", "30", "127.0.0.1"],
        env=dict(YaraTest="YaraTestA YaraTestB YaraTestA YaraTestB"))
+    WHERE count() = 1
   }, query={
     SELECT Pid FROM pslist()
     WHERE Ppid = getpid() AND Name =~ "ping"
