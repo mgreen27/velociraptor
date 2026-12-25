@@ -56,16 +56,43 @@ var (
 
 const PAGE_SIZE = 0x1000
 
+// An open process with its memory ranges. This is cached and shared
+// between all the readers of the process.
+type openProcess struct {
+	mu     sync.Mutex
+	handle syscall.Handle
+	ranges []*process.VMemInfo
+
+	in_use int
+}
+
+// Each reader has its own offset, because a query can read the same
+// process in several places at the same time.
+func (self *openProcess) newReader() *ProcessReader {
+	return &ProcessReader{
+		owner:  self,
+		handle: self.handle,
+		ranges: self.ranges,
+	}
+}
+
+// The cache will close this process properly.
+func (self *openProcess) closeCache() error {
+	// Mark it as closed
+	self.in_use = -100
+
+	processAccessorCurrentOpened.Dec()
+	return windows.CloseHandle(self.handle)
+}
+
 type ProcessReader struct {
 	mu         sync.Mutex
-	pid        uint64
+	owner      *openProcess
 	offset     uint64
 	size       uint64
 	handle     syscall.Handle
 	ranges     []*process.VMemInfo
 	last_range *process.VMemInfo
-
-	in_use int
 }
 
 func (self *ProcessReader) getRange(offset uint64) *process.VMemInfo {
@@ -94,33 +121,27 @@ func (self *ProcessReader) getRange(offset uint64) *process.VMemInfo {
 }
 
 // Repeat the read operation one page at the time in order to retrieve
-// as much data as possible.
+// as much data as possible. Pages we can not read are zero padded.
 func (self *ProcessReader) readDistinctPages(buf []byte) (int, error) {
-	page_count := len(buf) / PAGE_SIZE
-	if page_count <= 1 {
-		// Buffer is smaller than pagesize, just return a null buffer
-		return len(buf), nil
-	}
-
-	// Read as many pages as possible into the buffer ignoring errors.
-	for i := 0; i < page_count; i += 1 {
-		buf_start := i * PAGE_SIZE
-		buf_end := buf_start + PAGE_SIZE
-
-		// Repeat the read with a single page at the time.
-		_, err := windows.ReadProcessMemory(
-			self.handle, self.offset, buf[buf_start:buf_end])
-		if err != nil {
-			// Error occurred reading a single page, zero
-			// it out and skip the page.
-			for i := buf_start; i < buf_end; i++ {
-				buf[i] = 0
-			}
-			self.offset += PAGE_SIZE
+	for start := 0; start < len(buf); {
+		// Stop at each page boundary so we only lose the pages we
+		// can not read.
+		end := start + PAGE_SIZE - int(self.offset%PAGE_SIZE)
+		if end > len(buf) {
+			end = len(buf)
 		}
+
+		_, err := windows.ReadProcessMemory(
+			self.handle, self.offset, buf[start:end])
+		if err != nil {
+			clear(buf[start:end])
+		}
+
+		self.offset += uint64(end - start)
+		start = end
 	}
 
-	return page_count * PAGE_SIZE, nil
+	return len(buf), nil
 }
 
 func (self *ProcessReader) Read(buf []byte) (int, error) {
@@ -151,8 +172,7 @@ func (self *ProcessReader) Read(buf []byte) (int, error) {
 	// no data, we never return an error - just zero pad those
 	// regions.
 	if err != nil {
-		res, err := self.readDistinctPages(buf)
-		return res, err
+		return self.readDistinctPages(buf[:to_read])
 	}
 
 	// Advance the read pointer.
@@ -213,23 +233,14 @@ func (self *ProcessReader) Seek(offset int64, whence int) (int64, error) {
 
 // Keep the process alive in cache for a bit
 func (self *ProcessReader) Close() error {
-	self.mu.Lock()
-	defer self.mu.Unlock()
+	self.owner.mu.Lock()
+	defer self.owner.mu.Unlock()
 
-	self.in_use--
+	self.owner.in_use--
 	return nil
 }
 
-// The cache will close this process properly.
-func (self *ProcessReader) closeCache() error {
-	// Mark it as closed
-	self.in_use = -100
-
-	processAccessorCurrentOpened.Dec()
-	return windows.CloseHandle(self.handle)
-}
-
-func (self ProcessReader) Stat() (os.FileInfo, error) {
+func (self *ProcessReader) Stat() (os.FileInfo, error) {
 	return &accessors.VirtualFileInfo{Size_: int64(self.size)}, nil
 }
 
@@ -256,7 +267,7 @@ func (self ProcessAccessor) New(scope vfilter.Scope) (
 		result.lru.SetTTL(time.Second)
 		result.lru.SkipTTLExtensionOnHit(true)
 		result.lru.SetCheckExpirationCallback(func(key string, value interface{}) bool {
-			info, ok := value.(*ProcessReader)
+			info, ok := value.(*openProcess)
 			if ok {
 				info.mu.Lock()
 				defer info.mu.Unlock()
@@ -282,11 +293,11 @@ func (self ProcessAccessor) New(scope vfilter.Scope) (
 			for _, k := range result.lru.GetKeys() {
 				v, err := result.lru.Get(k)
 				if err == nil {
-					reader := v.(*ProcessReader)
+					info := v.(*openProcess)
 
-					reader.mu.Lock()
-					reader.closeCache()
-					reader.mu.Unlock()
+					info.mu.Lock()
+					info.closeCache()
+					info.mu.Unlock()
 				}
 			}
 			result.lru.Close()
@@ -368,14 +379,14 @@ func (self *ProcessAccessor) OpenWithOSPath(
 
 	cached_any, err := self.lru.Get(pid_str)
 	if err == nil {
-		info := cached_any.(*ProcessReader)
+		info := cached_any.(*openProcess)
 		info.mu.Lock()
 
 		// If the handle is already closed make a new one.
 		if info.in_use >= 0 {
 			info.in_use++
 			info.mu.Unlock()
-			return info, nil
+			return info.newReader(), nil
 		}
 		info.mu.Unlock()
 	}
@@ -390,8 +401,7 @@ func (self *ProcessAccessor) OpenWithOSPath(
 	processAccessorCurrentOpened.Inc()
 	processAccessorTotalOpened.Inc()
 
-	result := &ProcessReader{
-		pid:    pid,
+	result := &openProcess{
 		handle: proc_handle,
 		in_use: 1, // One user as we just return it to our caller.
 	}
@@ -403,7 +413,7 @@ func (self *ProcessAccessor) OpenWithOSPath(
 	// Cache for next time.
 	self.lru.Set(pid_str, result)
 
-	return result, nil
+	return result.newReader(), nil
 }
 
 func init() {

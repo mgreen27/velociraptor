@@ -68,31 +68,26 @@ func (self *ProcessReader) Ranges() []uploads.Range {
 }
 
 // Repeat the read operation one page at the time in order to retrieve
-// as much data as possible.
+// as much data as possible. Pages we can not read are zero padded.
 func (self *ProcessReader) readDistinctPages(buf []byte) (int, error) {
-	page_count := len(buf) / PAGE_SIZE
-	if page_count <= 1 {
-		return page_count * PAGE_SIZE, nil
-	}
-
-	// Read as many pages as possible into the buffer ignoring errors.
-	for i := 0; i < page_count; i += 1 {
-		buf_start := i * PAGE_SIZE
-		buf_end := buf_start + PAGE_SIZE
-
-		// Repeat the read with a single page at the time.
-		_, err := self.handle.ReadAt(buf[buf_start:buf_end], self.offset)
-		if err != nil && !errors.Is(err, io.EOF) {
-			// Error occurred reading a single page, zero
-			// it out and skip the page.
-			for i := buf_start; i < buf_end; i++ {
-				buf[i] = 0
-			}
-			self.offset += PAGE_SIZE
+	for start := 0; start < len(buf); {
+		// Stop at each page boundary so we only lose the pages we
+		// can not read.
+		end := start + PAGE_SIZE - int(self.offset%PAGE_SIZE)
+		if end > len(buf) {
+			end = len(buf)
 		}
+
+		_, err := self.handle.ReadAt(buf[start:end], self.offset)
+		if err != nil && !errors.Is(err, io.EOF) {
+			clear(buf[start:end])
+		}
+
+		self.offset += int64(end - start)
+		start = end
 	}
 
-	return page_count * PAGE_SIZE, nil
+	return len(buf), nil
 }
 
 func (self *ProcessReader) Read(buf []byte) (int, error) {
@@ -118,7 +113,7 @@ func (self *ProcessReader) Read(buf []byte) (int, error) {
 		// no data, we never return an error - just zero pad those
 		// regions.
 		if err != nil && !errors.Is(err, io.EOF) {
-			return self.readDistinctPages(buf)
+			return self.readDistinctPages(buf[:to_read])
 		}
 
 		// Advance the read pointer.

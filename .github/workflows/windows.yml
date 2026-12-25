@@ -9,21 +9,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [readfile, both]
+        tree: [both]
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       with:
         fetch-depth: 50
-
-    - name: Select the tree
-      shell: bash
-      run: |
-        if [ "${{ matrix.tree }}" = both ]; then
-          git apply --ignore-whitespace stress/readfile/b.patch
-          git apply --ignore-whitespace stress/readfile/tests.patch
-        fi
-        git status -s
 
     - name: Set up Go 1.27
       uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
@@ -125,15 +116,6 @@ jobs:
       run: |
         echo Running windows specific tests.
         output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
-
-    - name: Without the fix
-      if: matrix.tree == 'readfile'
-      shell: pwsh
-      run: |
-        (Get-Content -Raw X:\vql\filesystem\filesystem.go).Replace('fd.Seek(arg.Offset, io.SeekStart)', 'fd.Seek(arg.Offset, io.SeekCurrent)') | Set-Content -NoNewline X:\vql\filesystem\filesystem.go
-        git diff --stat
-        go run make.go -v WindowsTest
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_memory -Count 1
 
     - name: Accessor unit test
       if: matrix.tree == 'both'
