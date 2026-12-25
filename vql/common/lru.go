@@ -2,10 +2,9 @@ package common
 
 import (
 	"context"
-	"time"
 
 	"github.com/Velocidex/ordereddict"
-	"github.com/Velocidex/ttlcache/v2"
+	"www.velocidex.com/golang/velociraptor/third_party/cache"
 	vql_subsystem "www.velocidex.com/golang/velociraptor/vql"
 	vfilter "www.velocidex.com/golang/vfilter"
 	"www.velocidex.com/golang/vfilter/arg_parser"
@@ -13,25 +12,23 @@ import (
 )
 
 type LRUCache struct {
-	lru *ttlcache.Cache
+	lru *cache.LRUCache
 }
 
 // Setter protocol allows VQL set() to be used
 func (self *LRUCache) Set(key string, value interface{}) {
-	_ = self.lru.Set(key, value)
+	self.lru.Set(key, value)
 }
 
 func (self *LRUCache) Len() int {
-	return int(self.lru.GetMetrics().Size)
+	return int(self.lru.Length())
 }
 
+// Items are ordered from the most to the least recently used.
 func (self *LRUCache) Dump() *ordereddict.Dict {
 	res := ordereddict.NewDict()
-	for _, key := range self.lru.GetKeys() {
-		v, err := self.lru.Get(key)
-		if err == nil {
-			res.Set(key, v)
-		}
+	for _, item := range self.lru.Items() {
+		res.Set(item.Key, item.Value)
 	}
 	return res
 }
@@ -74,11 +71,11 @@ func (self LRUFunction) Associative(
 	case "@Len":
 		return cache.Len(), true
 	case "@Metrics":
-		return cache.lru.GetMetrics(), true
+		return cache.lru.Stats(), true
 	}
 
-	res, err := cache.lru.Get(key)
-	if err == nil {
+	res, pres := cache.lru.Get(key)
+	if pres {
 		return res, true
 	}
 
@@ -109,25 +106,13 @@ func (self LRUFunction) Call(ctx context.Context, scope vfilter.Scope,
 		return vfilter.Null{}
 	}
 
-	result := &LRUCache{
-		lru: ttlcache.NewCache(),
-	}
-	_ = result.lru.SetTTL(time.Hour)
-	err = scope.AddDestructor(func() {
-		result.lru.Close()
-	})
-	if err != nil {
-		result.lru.Close()
-		scope.Log("lru: %s", err.Error())
-		return vfilter.Null{}
-	}
-
 	if arg.Size <= 0 {
 		arg.Size = 1000
 	}
-	result.lru.SetCacheSizeLimit(int(arg.Size))
 
-	return result
+	return &LRUCache{
+		lru: cache.NewLRUCache(arg.Size),
+	}
 }
 
 type _LRUBoolProtocol struct{}
