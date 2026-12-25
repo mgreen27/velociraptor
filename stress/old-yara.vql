@@ -1,0 +1,8 @@
+LET Rules = 'rule Boot { strings: $a = "NTFS" condition: $a at 3 }'
+LET Scan(N, Accessor, File) = SELECT N AS Scan, Accessor, Rule, String.Offset AS Offset
+  FROM yara(accessor=Accessor, files=File, rules=Rules, number=1000)
+SELECT * FROM chain(
+  a={ SELECT * FROM Scan(N=1, Accessor="file", File="V:") },
+  b={ SELECT * FROM Scan(N=2, Accessor="file", File="V:") },
+  c={ SELECT * FROM Scan(N=3, Accessor="raw_file", File='\\\\.\\V:') },
+  d={ SELECT * FROM Scan(N=4, Accessor="raw_file", File='\\\\.\\V:') })

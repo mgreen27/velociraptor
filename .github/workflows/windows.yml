@@ -4,110 +4,13 @@ on:
 
 jobs:
   build:
-    name: check ${{ matrix.tree }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - tree: read-file
-          os: windows-2022
+    name: raw disk reads in released versions
+    runs-on: windows-2022
     steps:
-    - name: Check out code into the Go module directory
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       with:
-        fetch-depth: 50
+        fetch-depth: 1
 
-    - name: Set up Go 1.27
-      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
-      with:
-        go-version: "^1.27.2"
-
-        # Caching seems to really slow down the build due to the time
-        # taken to save the cache.
-        cache: false
-      id: go
-
-    - name: Check Plugin Versions
-      shell: bash
-      if: always()
-      # Check the last 3 commits for API changes.
-      run: |
-        pip install pyyaml
-        python3 -X utf8 ./scripts/check_versions.py 3
-
-    - name: Configure test environment
-      shell: cmd
-      if: always()
-      run: |
-        echo %PATH%
-        echo %GOPATH%
-        subst X: %CD%
-        mklink c:\Users\link c:\Windows
-        mkdir "C:\Program Files\Velociraptor"
-        mkdir c:\tmp
-        mkdir c:\adstest\test
-        echo "This is a test of a folder ADS! Its resident too!" > c:\adstest\test:test.txt
-        echo Hello > C:\hello.txt
-        echo HelloADS > C:\hello.txt:myads
-        fsutil file setshortname C:\hello.txt hi.txt
-        wevtutil.exe cl System
-        sc.exe create TestingDetection1 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 1"
-        echo "VSStest" > c:\Users\test.txt
-        echo "VSStest2" > c:\Users\test2.txt
-        regedit /S artifacts/testdata/windows/init.reg
-
-    - name: Build
-      if: success()
-      shell: bash
-      run: |
-        go run make.go -v BasicAssets
-        go run make.go -v WindowsTest
-
-    - name: Prepare second stage
-      if: success()
-      shell: cmd
-      # We have to wait a short time between the service creation
-      # event to be flushed to disk. Hopefully building the test
-      # binary takes long enough.
-
-      # Creating a second service - in the end we have
-      # TestingDetection2 in current logs, TestingDetection1 in
-      # previously cleared logs (but in VSS).
-      run: |
-        vssadmin create shadow /for=c:
-        echo "VSStest2 with more data" > c:\Users\test2.txt
-        echo Clearing the event logs
-        wevtutil.exe cl System
-        wevtutil.exe cl security
-
-        echo Create second service.
-        sc.exe create TestingDetection2 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 2"
-
-    - name: Test Golden Generic
-      shell: cmd
-      run: |
-        vssadmin create shadow /for=c:
-
-        echo Running OS generic tests.
-        output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
-
-    - name: Test Golden Windows
-      shell: cmd
-      run: |
-        echo Running windows specific tests.
-        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
-
-    - name: Compare with master
-      shell: bash
-      run: |
-        mkdir -p output/new output/master
-        cp output/velociraptor.exe output/new/
-        git checkout 59cb7b7 -- vql/filesystem/filesystem.go
-        git diff HEAD | cat
-        go run make.go -v WindowsTest
-        cp output/velociraptor.exe output/master/
-
-    - name: Raw disks
+    - name: Reads
       shell: pwsh
-      run: X:\stress\rawrun.ps1
+      run: .\stress\oldraw.ps1

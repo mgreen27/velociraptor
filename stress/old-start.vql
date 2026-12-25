@@ -1,0 +1,6 @@
+LET Q(D) = format(format="%q", args=D)
+SELECT Q(D=read_file(accessor="file", filename="C:", length=11)) AS First,
+  Q(D=read_file(accessor="file", filename="C:", length=11)) AS Second,
+  Q(D=read_file(accessor="raw_file", filename='\\\\.\\C:', length=11)) AS RawFirst,
+  Q(D=read_file(accessor="raw_file", filename='\\\\.\\C:', length=11)) AS RawSecond
+FROM scope()
