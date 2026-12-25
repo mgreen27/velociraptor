@@ -6,6 +6,10 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      probe:
+        type: boolean
+        default: false
 
 # A new push to a pull request replaces the run that is still going.
 concurrency:
@@ -16,7 +20,23 @@ permissions:
   contents: read
 
 jobs:
+  probe:
+    if: inputs.probe
+    name: probe ${{ matrix.mode }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [natural, natural2, query, export, config, volume, clear]
+    steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - shell: cmd
+      run: |
+        mkdir C:\tmp
+        python -I scripts\ci_bench\evtx_probe.py ${{ matrix.mode == 'natural2' && 'natural' || matrix.mode }} 6
+
   windows:
+    if: "!inputs.probe"
     name: Windows ${{ matrix.suite }}
     runs-on: windows-2022
     strategy:
@@ -172,6 +192,7 @@ jobs:
         key: win-build-${{ matrix.suite }}-${{ github.sha }}
 
   linux-race:
+    if: "!inputs.probe"
     name: Linux race detector
     runs-on: ubuntu-latest
     # Remove this line when the known races are fixed.
