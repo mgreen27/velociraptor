@@ -10,9 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - tree: accessor
-          os: windows-2022
-        - tree: tests
+        - tree: both
           os: windows-2025
     steps:
     - name: Check out code into the Go module directory
@@ -109,7 +107,7 @@ jobs:
         go test -short -v ./... --tags "velomain server_vql" -p 2
 
     - name: Accessor unit test
-      if: matrix.tree == 'accessor'
+      if: matrix.tree != 'tests'
       shell: bash
       env:
         CGO_ENABLED: "1"
@@ -119,10 +117,12 @@ jobs:
         rm accessors/process/zz_windows_test.go
 
     - name: Repeat
-      if: matrix.tree == 'full'
+      if: matrix.tree == 'both'
       shell: pwsh
       run: |
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_memory -Count 20
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_ -Count 20
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_ -Count 20 -Parallel 4
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 5
         X:\stress\readfile\run.ps1 -Name both
 
     - name: Build the other version
