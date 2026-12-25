@@ -10,8 +10,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - tree: both
-          os: windows-2025
+        - tree: accessor-only
+          os: windows-2022
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -19,13 +19,10 @@ jobs:
         fetch-depth: 50
 
     - name: Select the tree
-      if: matrix.tree == 'tests'
       shell: bash
       run: |
-        cp -r stress "$RUNNER_TEMP/stress"
-        git checkout -q --detach 2458348f19178f56d83f7883524fc631cd5f9301
-        cp -r "$RUNNER_TEMP/stress" stress
-        git log --oneline -3
+        git checkout -q --detach b744a13
+        git log --oneline -2
         git status -s
 
     - name: Set up Go 1.27
@@ -96,7 +93,6 @@ jobs:
 
     - name: Test
       shell: bash
-      if: matrix.tree == 'full'
       env:
         # Disable CGO for building tests - it takes too long and it is
         # not needed (mainly disables Yara building again).
@@ -106,46 +102,16 @@ jobs:
         # Only run short tests on CI because the CI machines are slow
         go test -short -v ./... --tags "velomain server_vql" -p 2
 
-    - name: Accessor unit test
-      if: matrix.tree != 'tests'
-      shell: bash
-      env:
-        CGO_ENABLED: "1"
+    - name: Test Golden Generic
+      shell: cmd
       run: |
-        cp stress/acc_windows_test.go.txt accessors/process/zz_windows_test.go
-        go test -race -count=100 ./accessors/process/ --tags "velomain server_vql" 2>&1 | tail -60
-        rm accessors/process/zz_windows_test.go
+        vssadmin create shadow /for=c:
 
-    - name: Repeat
-      if: matrix.tree == 'both'
-      shell: pwsh
+        echo Running OS generic tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Test Golden Windows
+      shell: cmd
       run: |
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_ -Count 20
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter process_ -Count 20 -Parallel 4
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 5
-        X:\stress\readfile\run.ps1 -Name both
-
-    - name: Build the other version
-      if: matrix.tree == 'accessor'
-      shell: bash
-      run: |
-        mkdir -p output/new output/master
-        cp output/velociraptor.exe output/new/
-        git checkout c0f47c0 -- accessors/process
-        git diff --stat HEAD -- accessors/process
-        go run make.go -v WindowsTest
-        cp output/velociraptor.exe output/master/
-
-    - name: Compare
-      if: matrix.tree == 'accessor'
-      shell: pwsh
-      run: X:\stress\compare.ps1 -Count 3
-
-    - name: Overlap
-      if: matrix.tree == 'tests'
-      shell: pwsh
-      run: |
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\server\testcases\ -Filter yara -Count 5
-        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 5
-        X:\stress\overlap.ps1 -Count 40 -Parallel 1
-        X:\stress\overlap.ps1 -Count 40 -Parallel 4
+        echo Running windows specific tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
