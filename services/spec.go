@@ -8,6 +8,9 @@ import (
 func GoldenServicesSpec() *config_proto.ServerServicesConfig {
 	result := AllServerServicesSpec()
 	result.SanityChecker = false
+
+	// The default server monitoring table polls live RSS feeds.
+	result.MonitoringService = false
 	return result
 }
 
