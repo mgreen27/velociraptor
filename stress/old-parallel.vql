@@ -1,0 +1,6 @@
+LET Offsets = SELECT (_value * 32771) + 1 AS O FROM range(end=1900)
+SELECT OK, count() AS Reads FROM foreach(row=Offsets, workers=8, query={
+  SELECT read_file(accessor="file", filename="V:", offset=O, length=64) =
+         read_file(accessor="raw_file", filename='\\\\.\\V:', offset=O, length=64) AS OK
+  FROM scope() })
+GROUP BY OK

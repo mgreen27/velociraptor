@@ -1,8 +1,0 @@
-LET Rules = 'rule Boot { strings: $a = { 55 AA } condition: $a at 510 }'
-LET Scan(Accessor, File) = SELECT Accessor, File AS Target, Rule, String.Offset AS Offset
-  FROM yara(accessor=Accessor, files=File, rules=Rules, number=1, end=1048576)
-SELECT * FROM chain(
-  a={ SELECT * FROM Scan(Accessor="file", File='\\\\.\\PhysicalDrive0') },
-  b={ SELECT * FROM Scan(Accessor="raw_file", File='\\\\.\\PhysicalDrive0') },
-  c={ SELECT * FROM Scan(Accessor="file", File='\\\\.\\C:') },
-  d={ SELECT * FROM Scan(Accessor="raw_file", File='\\\\.\\C:') })

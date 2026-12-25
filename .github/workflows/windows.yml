@@ -4,13 +4,126 @@ on:
 
 jobs:
   build:
-    name: raw disk scan logs in released versions
-    runs-on: windows-2022
+    name: check ${{ matrix.tree }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - tree: golden
+          os: windows-2022
+        - tree: compare
+          os: windows-2022
     steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       with:
-        fetch-depth: 1
+        fetch-depth: 50
 
-    - name: Reads
+    - name: Set up Go 1.27
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+      with:
+        go-version: "^1.27.2"
+
+        # Caching seems to really slow down the build due to the time
+        # taken to save the cache.
+        cache: false
+      id: go
+
+    - name: Check Plugin Versions
+      shell: bash
+      if: always()
+      # Check the last 3 commits for API changes.
+      run: |
+        pip install pyyaml
+        python3 -X utf8 ./scripts/check_versions.py 3
+
+    - name: Configure test environment
+      shell: cmd
+      if: always()
+      run: |
+        echo %PATH%
+        echo %GOPATH%
+        subst X: %CD%
+        mklink c:\Users\link c:\Windows
+        mkdir "C:\Program Files\Velociraptor"
+        mkdir c:\tmp
+        mkdir c:\adstest\test
+        echo "This is a test of a folder ADS! Its resident too!" > c:\adstest\test:test.txt
+        echo Hello > C:\hello.txt
+        echo HelloADS > C:\hello.txt:myads
+        fsutil file setshortname C:\hello.txt hi.txt
+        wevtutil.exe cl System
+        sc.exe create TestingDetection1 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 1"
+        echo "VSStest" > c:\Users\test.txt
+        echo "VSStest2" > c:\Users\test2.txt
+        regedit /S artifacts/testdata/windows/init.reg
+
+    - name: Build
+      if: success()
+      shell: bash
+      run: |
+        go run make.go -v BasicAssets
+        go run make.go -v WindowsTest
+        mkdir -p output/eof && cp output/velociraptor.exe output/eof/
+
+    - name: Prepare second stage
+      if: success()
+      shell: cmd
+      # We have to wait a short time between the service creation
+      # event to be flushed to disk. Hopefully building the test
+      # binary takes long enough.
+
+      # Creating a second service - in the end we have
+      # TestingDetection2 in current logs, TestingDetection1 in
+      # previously cleared logs (but in VSS).
+      run: |
+        vssadmin create shadow /for=c:
+        echo "VSStest2 with more data" > c:\Users\test2.txt
+        echo Clearing the event logs
+        wevtutil.exe cl System
+        wevtutil.exe cl security
+
+        echo Create second service.
+        sc.exe create TestingDetection2 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 2"
+
+    - name: Go tests
+      if: matrix.tree == 'golden'
+      shell: bash
+      run: go test -race -count=1 ./utils/ ./accessors/... ./vql/readers/ ./vql/parsers/event_logs/
+
+    - name: Test Golden Generic
+      if: matrix.tree == 'golden'
+      shell: cmd
+      run: |
+        vssadmin create shadow /for=c:
+
+        echo Running OS generic tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Test Golden Windows
+      if: matrix.tree == 'golden'
+      shell: cmd
+      run: |
+        echo Running windows specific tests.
+        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+
+    - name: Build the other trees
+      if: matrix.tree == 'compare'
+      shell: bash
+      run: |
+        mkdir -p output/both output/pr5319 output/master
+        sed -i 's/fd.Seek(arg.Offset, io.SeekCurrent)/fd.Seek(arg.Offset, io.SeekStart)/' vql/filesystem/filesystem.go
+        git diff --stat | cat
+        go run make.go -v WindowsTest > /dev/null 2>&1; cp output/velociraptor.exe output/both/
+        git checkout 59cb7b7 -- accessors/file/cache.go utils/read_seek_reader_adapter.go
+        git diff --stat HEAD | cat
+        go run make.go -v WindowsTest > /dev/null 2>&1; cp output/velociraptor.exe output/pr5319/
+        git checkout 59cb7b7 -- vql/filesystem/filesystem.go
+        git diff --stat HEAD | cat
+        go run make.go -v WindowsTest > /dev/null 2>&1; cp output/velociraptor.exe output/master/
+
+    - name: Raw disks
+      if: matrix.tree == 'compare'
       shell: pwsh
-      run: .\stress\oldraw3.ps1
+      run: X:\stress\eofrun.ps1
