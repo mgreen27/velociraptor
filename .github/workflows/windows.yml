@@ -6,10 +6,6 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
-    inputs:
-      probe:
-        type: boolean
-        default: false
 
 # A new push to a pull request replaces the run that is still going.
 concurrency:
@@ -20,23 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  probe:
-    if: inputs.probe
-    name: probe ${{ matrix.mode }}
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [natural, natural2, query, export, config, volume, clear]
-    steps:
-    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-    - shell: cmd
-      run: |
-        mkdir C:\tmp
-        python -I scripts\ci_bench\evtx_probe.py ${{ matrix.mode == 'natural2' && 'natural' || matrix.mode }} 6
-
   windows:
-    if: "!inputs.probe"
     name: Windows ${{ matrix.suite }}
     runs-on: windows-2022
     strategy:
@@ -55,6 +35,15 @@ jobs:
     - name: Create the Go directories
       shell: cmd
       run: mkdir D:\go\cache D:\go\mod D:\go\tmp
+
+    - name: Create the first service
+      if: matrix.suite != 'unit'
+      shell: cmd
+      # Windows writes a new event to the log file after about 30
+      # seconds, so do this first.
+      run: |
+        wevtutil.exe cl System
+        sc.exe create TestingDetection1 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 1"
 
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -103,8 +92,6 @@ jobs:
         echo Hello > C:\hello.txt
         echo HelloADS > C:\hello.txt:myads
         fsutil file setshortname C:\hello.txt hi.txt
-        wevtutil.exe cl System
-        sc.exe create TestingDetection1 binPath="%COMSPEC% /Q /c echo 'COMSPEC testing 1"
         echo "VSStest" > c:\Users\test.txt
         echo "VSStest2" > c:\Users\test2.txt
         regedit /S artifacts/testdata/windows/init.reg
@@ -136,6 +123,7 @@ jobs:
       # TestingDetection2 in current logs, TestingDetection1 in
       # previously cleared logs (but in VSS).
       run: |
+        python scripts\wait_for_event_log.py TestingDetection1 || exit /b 1
         vssadmin create shadow /for=c:
         echo "VSStest2 with more data" > c:\Users\test2.txt
         echo Clearing the event logs
@@ -160,7 +148,9 @@ jobs:
       # Also run when the generic tests failed, to see all failures at once.
       if: matrix.suite != 'unit' && !cancelled() && steps.generic.outcome != 'skipped'
       shell: cmd
-      run: output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
+      run: |
+        python scripts\wait_for_event_log.py TestingDetection2 || exit /b 1
+        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
 
     - name: Collect golden output
       if: matrix.suite != 'unit' && !cancelled()
@@ -192,7 +182,6 @@ jobs:
         key: win-build-${{ matrix.suite }}-${{ github.sha }}
 
   linux-race:
-    if: "!inputs.probe"
     name: Linux race detector
     runs-on: ubuntu-latest
     # Remove this line when the known races are fixed.
