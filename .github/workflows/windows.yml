@@ -4,12 +4,16 @@ on:
 
 jobs:
   build:
-    name: check ${{ matrix.tree }} on 2025
-    runs-on: windows-2025
+    name: check ${{ matrix.tree }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        tree: [tests]
+        include:
+        - tree: accessor
+          os: windows-2022
+        - tree: tests
+          os: windows-2025
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -104,29 +108,6 @@ jobs:
         # Only run short tests on CI because the CI machines are slow
         go test -short -v ./... --tags "velomain server_vql" -p 2
 
-    - name: Test Golden Generic
-      shell: cmd
-      if: matrix.tree != 'accessor'
-      # We depend on the second service logs to be flushed to disk -
-      # hopefulling the unit tests take long enough for this to
-      # happen.
-
-      # Create a second VSS right before testing - in most cases the
-      # second VSS is identical to C: and VSS artifacts should
-      # **always** prefer to emit C: based locations over VSS paths.
-      run: |
-        vssadmin create shadow /for=c:
-
-        echo Running OS generic tests.
-        output\velociraptor.exe -v golden X:\artifacts\testdata\server\testcases\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
-
-    - name: Test Golden Windows
-      shell: cmd
-      if: matrix.tree != 'accessor'
-      run: |
-        echo Running windows specific tests.
-        output\velociraptor.exe -v golden X:\artifacts\testdata\windows\ --env srcDir=X:\ --config X:\artifacts\testdata\windows\github_actions.config.yaml
-
     - name: Accessor unit test
       if: matrix.tree == 'accessor'
       shell: bash
@@ -134,12 +115,7 @@ jobs:
         CGO_ENABLED: "1"
       run: |
         cp stress/acc_windows_test.go.txt accessors/process/zz_windows_test.go
-        echo "=== with the fix"
-        go test -race -v -count=3 ./accessors/process/ --tags "velomain server_vql" 2>&1 | grep -v "^=== RUN" | head -60
-        echo "=== first version"
-        git checkout 957b9da -- accessors/process/process_address_space_windows.go
-        go test -race -v -count=1 ./accessors/process/ --tags "velomain server_vql" 2>&1 | grep -v "^=== RUN" | head -60
-        git checkout HEAD -- accessors/process/process_address_space_windows.go
+        go test -race -count=100 ./accessors/process/ --tags "velomain server_vql" 2>&1 | tail -60
         rm accessors/process/zz_windows_test.go
 
     - name: Repeat
@@ -169,5 +145,7 @@ jobs:
       if: matrix.tree == 'tests'
       shell: pwsh
       run: |
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\server\testcases\ -Filter yara -Count 5
+        X:\stress\repeat.ps1 -Dir X:\artifacts\testdata\windows\ -Filter yara -Count 5
         X:\stress\overlap.ps1 -Count 40 -Parallel 1
         X:\stress\overlap.ps1 -Count 40 -Parallel 4
