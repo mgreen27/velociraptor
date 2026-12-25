@@ -8,10 +8,12 @@ on:
         type: choice
         default: seed
         options: [seed, warm]
-      os:
-        type: choice
-        default: all
-        options: [all, win, linux]
+      win:
+        description: JSON list of variant and scenario pairs for Windows
+        default: "[]"
+      linux:
+        description: JSON list of variant and scenario pairs for Linux
+        default: "[]"
 
 permissions:
   contents: read
@@ -22,16 +24,13 @@ env:
 
 jobs:
   windows:
-    if: inputs.os != 'linux'
+    if: inputs.win != '[]'
     name: win ${{ matrix.variant }} ${{ matrix.scenario }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(inputs.mode == 'seed'
-          && '[{"variant":"today","scenario":"none"},{"variant":"single","scenario":"none"},{"variant":"unit","scenario":"none"},{"variant":"golden","scenario":"none"}]'
-          || '[{"variant":"today","scenario":"artifact"},{"variant":"today","scenario":"core"},{"variant":"single","scenario":"artifact"},{"variant":"single","scenario":"core"},{"variant":"unit","scenario":"artifact"},{"variant":"unit","scenario":"leaf"},{"variant":"unit","scenario":"core"},{"variant":"golden","scenario":"artifact"},{"variant":"golden","scenario":"core"}]') }}
+        include: ${{ fromJSON(inputs.win) }}
     env:
       GOCACHE: D:\go\cache
       GOMODCACHE: D:\go\mod
@@ -150,16 +149,13 @@ jobs:
           key: r2-win-mod-${{ github.run_id }}
 
   linux:
-    if: inputs.os != 'win'
+    if: inputs.linux != '[]'
     name: linux ${{ matrix.variant }} ${{ matrix.scenario }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(inputs.mode == 'seed'
-          && '[{"variant":"race","scenario":"none"},{"variant":"fast","scenario":"none"}]'
-          || '[{"variant":"race","scenario":"artifact"},{"variant":"race","scenario":"core"},{"variant":"fast","scenario":"artifact"},{"variant":"fast","scenario":"core"}]') }}
+        include: ${{ fromJSON(inputs.linux) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
