@@ -168,8 +168,13 @@ func (self *ShellManager) newShellSession(
 		return nil, err
 	}
 
-	wg.Add(1)
-	go pumpFromPipeToOutput(sub_ctx, wg, stdout_pipe, func(data []byte) {
+	// The pumps which read the pipes are tracked separately because
+	// command.Wait() closes the pipes: it may only be called once
+	// all the output was read.
+	readers := &sync.WaitGroup{}
+
+	readers.Add(1)
+	go pumpFromPipeToOutput(sub_ctx, readers, stdout_pipe, func(data []byte) {
 		res.updateStat(func(in *ShellSession) {
 			in.TotalBytesStdout += len(data)
 		})
@@ -183,8 +188,8 @@ func (self *ShellManager) newShellSession(
 		}
 	})
 
-	wg.Add(1)
-	go pumpFromPipeToOutput(sub_ctx, wg, stderr_pipe, func(data []byte) {
+	readers.Add(1)
+	go pumpFromPipeToOutput(sub_ctx, readers, stderr_pipe, func(data []byte) {
 		res.updateStat(func(in *ShellSession) {
 			in.TotalBytesStderr += len(data)
 		})
@@ -233,6 +238,19 @@ func (self *ShellManager) newShellSession(
 	go func() {
 		defer wg.Done()
 
+		readers_done := make(chan struct{})
+		go func() {
+			defer close(readers_done)
+			readers.Wait()
+		}()
+
+		// When the session is cancelled Wait() closes the pipes and
+		// this releases the readers.
+		select {
+		case <-readers_done:
+		case <-sub_ctx.Done():
+		}
+
 		err := command.Wait()
 		if err != nil {
 			scope.Log("shell_session: command exited with %v", err)
@@ -245,6 +263,7 @@ func (self *ShellManager) newShellSession(
 		defer cancel()
 
 		wg.Wait()
+		readers.Wait()
 		close(res.output)
 	}()
 

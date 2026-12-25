@@ -131,7 +131,11 @@ func (self *ServicesTestSuite) TestInterrogationService() {
 }
 
 func (self *ServicesTestSuite) TestEnrollService() {
-	enroll_message := ordereddict.NewDict().Set("ClientId", self.client_id)
+	// The queue adds a timestamp to each row, so every message needs its
+	// own dict.
+	enroll_message := func() *ordereddict.Dict {
+		return ordereddict.NewDict().Set("ClientId", self.client_id)
+	}
 
 	client_info_manager, err := services.GetClientInfoManager(self.ConfigObj)
 	assert.NoError(self.T(), err)
@@ -159,7 +163,7 @@ func (self *ServicesTestSuite) TestEnrollService() {
 	ctx := self.Ctx
 	err = journal.PushRowsToArtifact(ctx, self.ConfigObj,
 		[]*ordereddict.Dict{
-			enroll_message, enroll_message, enroll_message, enroll_message,
+			enroll_message(), enroll_message(), enroll_message(), enroll_message(),
 		},
 		artifacts.ENROLLMENT_QUEUE.
 			WithSuperUser().WithFrom(self.client_id))

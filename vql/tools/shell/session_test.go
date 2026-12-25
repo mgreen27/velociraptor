@@ -214,17 +214,9 @@ func (self *ShellSessionTestSuite) TestBashShellUnstateful() {
 	assert.NoError(self.T(), err)
 
 	// Wait for the new results to be added.
-	/*
-		vtesting.WaitUntil(50*time.Second, self.T(), func() bool {
-			flow, err = launcher.GetFlowDetails(
-				self.Ctx, self.ConfigObj, services.GetFlowOptions{},
-				self.ClientId, flow_id)
-			assert.NoError(self.T(), err)
-
-			return flow.Context.TotalCollectedRows >= 4
-		})
-	*/
-	time.Sleep(time.Second * 4)
+	vtesting.WaitUntil(30*time.Second, self.T(), func() bool {
+		return len(self.getRows(artifact_name, flow_id)) >= 4
+	})
 	golden.Set("Second command", self.getRows(artifact_name, flow_id))
 	goldie.Assert(self.T(), "TestBashShellUnstateful",
 		json.MustMarshalIndent(golden))
