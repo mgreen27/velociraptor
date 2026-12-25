@@ -1,5 +1,0 @@
-LET Rules = 'rule Boot { strings: $a = "NTFS" condition: $a at 3 }'
-SELECT hash(accessor="file", path="V:").MD5 AS Hash,
-  { SELECT Rule FROM yara(accessor="file", files="V:", rules=Rules) } AS ScanAfterHash,
-  read_file(accessor="file", filename="V:", offset=3, length=4) AS ReadAfterHash
-FROM scope()

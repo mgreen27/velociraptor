@@ -1,4 +1,0 @@
-SELECT hash(accessor="file", path="V:").MD5 AS First,
-  hash(accessor="file", path="V:").MD5 AS Second,
-  hash(accessor="raw_file", path='\\\\.\\V:').MD5 AS RawFile
-FROM scope()

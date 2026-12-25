@@ -1,1 +1,0 @@
-SELECT DevicePath, Rule, YaraString, HitOffset FROM Artifact.Windows.Detection.Yara.Device()
