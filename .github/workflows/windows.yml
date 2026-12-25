@@ -62,15 +62,15 @@ jobs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: D:\go\mod
-        key: win-mod-${{ matrix.suite }}-${{ hashFiles('go.sum') }}
-        restore-keys: win-mod-${{ matrix.suite }}-
+        key: win-${{ matrix.suite }}-mod-${{ hashFiles('go.sum') }}
+        restore-keys: win-${{ matrix.suite }}-mod-
 
     - name: Restore Go build cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: D:\go\cache
-        key: win-build-${{ matrix.suite }}-${{ github.sha }}
-        restore-keys: win-build-${{ matrix.suite }}-
+        key: win-${{ matrix.suite }}-build-${{ github.sha }}
+        restore-keys: win-${{ matrix.suite }}-build-
 
     - name: Check Plugin Versions
       if: matrix.suite == 'unit'
@@ -172,14 +172,14 @@ jobs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: D:\go\mod
-        key: win-mod-${{ matrix.suite }}-${{ hashFiles('go.sum') }}
+        key: win-${{ matrix.suite }}-mod-${{ hashFiles('go.sum') }}
 
     - name: Save Go build cache
       if: github.event_name != 'pull_request'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: D:\go\cache
-        key: win-build-${{ matrix.suite }}-${{ github.sha }}
+        key: win-${{ matrix.suite }}-build-${{ github.sha }}
 
   linux-race:
     name: Linux race detector
@@ -202,15 +202,15 @@ jobs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
-        key: linux-mod-${{ hashFiles('go.sum') }}
-        restore-keys: linux-mod-
+        key: linux-race-mod-${{ hashFiles('go.sum') }}
+        restore-keys: linux-race-mod-
 
     - name: Restore Go build cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/go-build
-        key: linux-race-${{ github.sha }}
-        restore-keys: linux-race-
+        key: linux-race-build-${{ github.sha }}
+        restore-keys: linux-race-build-
 
     - name: Build assets
       run: go run make.go -v BasicAssets
@@ -231,11 +231,11 @@ jobs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
-        key: linux-mod-${{ hashFiles('go.sum') }}
+        key: linux-race-mod-${{ hashFiles('go.sum') }}
 
     - name: Save Go build cache
       if: github.event_name != 'pull_request' && !cancelled()
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/go-build
-        key: linux-race-${{ github.sha }}
+        key: linux-race-build-${{ github.sha }}
