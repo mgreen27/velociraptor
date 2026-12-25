@@ -1,0 +1,31 @@
+LET Rules = '''rule A { strings: $a = "YaraTestA" ascii wide condition: $a }'''
+
+LET Clean(X) = regex_replace(source=X, re="\\x00", replace="")
+
+LET ReadAt(TargetPid, Offset, Length) = Clean(X=read_file(
+   accessor="process", filename=format(format="/%v", args=TargetPid),
+   offset=Offset, length=Length))
+
+LET Target = SELECT * FROM foreach(row={
+    SELECT * FROM execve(sep="\n",
+      argv=["ping.exe", "-n", "60", "127.0.0.1"],
+      env=dict(YaraTest="YaraTestA YaraTestA YaraTestA"))
+  }, query={
+    SELECT Pid AS TargetPid FROM pslist()
+    WHERE Ppid = getpid() AND Name =~ "ping"
+  })
+
+SELECT "1. read the same address several times" AS Test, * FROM foreach(row=Target, query={
+   SELECT * FROM foreach(row={
+       SELECT String.Offset AS Address, len(list=String.Data) AS Length
+       FROM proc_yara(pid=TargetPid, rules=Rules, number=1)
+   }, query={
+       SELECT if(condition=sleep(time=3), then=ReadAt(TargetPid=TargetPid, Offset=Address, Length=Length)) AS AfterThreeSeconds,
+              ReadAt(TargetPid=TargetPid, Offset=Address, Length=Length) AS RightAfter,
+              ReadAt(TargetPid=TargetPid, Offset=Address, Length=Length) AS AndAgain,
+              if(condition=sleep(time=3), then=ReadAt(TargetPid=TargetPid, Offset=Address, Length=Length)) AS AfterThreeMoreSeconds,
+              Clean(X=parse_binary(accessor="process", filename=format(format="/%v", args=TargetPid), offset=Address, struct="X",
+                 profile='[["X", 0, [["Data", 0, "String", {"length": 18, "max_length": 18, "term": ""}]]]]').Data)[:9] AS ParseBinary
+       FROM scope()
+   })
+}) LIMIT 1

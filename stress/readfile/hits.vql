@@ -1,0 +1,16 @@
+LET Rules = '''rule A { strings: $a = "This program cannot be run in DOS mode" condition: $a }'''
+
+LET ReadAt(Offset, Length) = read_file(
+   accessor="process", filename=str(str=TargetPid), offset=Offset, length=Length)
+
+LET Hits = SELECT str(str=String.Data) AS Hit,
+       ReadAt(Offset=String.Offset, Length=len(list=String.Data)) AS ReadBack
+  FROM yara(accessor="process", files=str(str=TargetPid), rules=Rules, number=100000)
+
+SELECT {
+     SELECT count() AS Count FROM yara(accessor="process", files=str(str=TargetPid), rules=Rules, number=100000) GROUP BY 1
+  } AS YaraAlone,
+  sleep(time=2) AS _Sleep, {
+     SELECT ReadBack = Hit AS Correct, count() AS Count FROM Hits GROUP BY Correct
+  } AS YaraWithReadFile
+FROM scope()

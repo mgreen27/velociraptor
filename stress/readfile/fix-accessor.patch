@@ -1,0 +1,140 @@
+diff --git a/accessors/process/process_address_space_windows.go b/accessors/process/process_address_space_windows.go
+index 621f66a..5796b01 100644
+--- a/accessors/process/process_address_space_windows.go
++++ b/accessors/process/process_address_space_windows.go
+@@ -56,16 +56,43 @@ var (
+ 
+ const PAGE_SIZE = 0x1000
+ 
++// An open process and its memory ranges. This is cached and shared
++// between all the readers of the same process.
++type processHandle struct {
++	mu     sync.Mutex
++	handle syscall.Handle
++	ranges []*process.VMemInfo
++
++	in_use int
++}
++
++// Each reader has its own offset because VQL queries can read the
++// same process concurrently.
++func (self *processHandle) newReader() *ProcessReader {
++	return &ProcessReader{
++		process: self,
++		handle:  self.handle,
++		ranges:  self.ranges,
++	}
++}
++
++// The cache will close this process properly.
++func (self *processHandle) closeCache() error {
++	// Mark it as closed
++	self.in_use = -100
++
++	processAccessorCurrentOpened.Dec()
++	return windows.CloseHandle(self.handle)
++}
++
+ type ProcessReader struct {
+ 	mu         sync.Mutex
+-	pid        uint64
++	process    *processHandle
+ 	offset     uint64
+ 	size       uint64
+ 	handle     syscall.Handle
+ 	ranges     []*process.VMemInfo
+ 	last_range *process.VMemInfo
+-
+-	in_use int
+ }
+ 
+ func (self *ProcessReader) getRange(offset uint64) *process.VMemInfo {
+@@ -213,23 +240,14 @@ func (self *ProcessReader) Seek(offset int64, whence int) (int64, error) {
+ 
+ // Keep the process alive in cache for a bit
+ func (self *ProcessReader) Close() error {
+-	self.mu.Lock()
+-	defer self.mu.Unlock()
++	self.process.mu.Lock()
++	defer self.process.mu.Unlock()
+ 
+-	self.in_use--
++	self.process.in_use--
+ 	return nil
+ }
+ 
+-// The cache will close this process properly.
+-func (self *ProcessReader) closeCache() error {
+-	// Mark it as closed
+-	self.in_use = -100
+-
+-	processAccessorCurrentOpened.Dec()
+-	return windows.CloseHandle(self.handle)
+-}
+-
+-func (self ProcessReader) Stat() (os.FileInfo, error) {
++func (self *ProcessReader) Stat() (os.FileInfo, error) {
+ 	return &accessors.VirtualFileInfo{Size_: int64(self.size)}, nil
+ }
+ 
+@@ -256,7 +274,7 @@ func (self ProcessAccessor) New(scope vfilter.Scope) (
+ 		result.lru.SetTTL(time.Second)
+ 		result.lru.SkipTTLExtensionOnHit(true)
+ 		result.lru.SetCheckExpirationCallback(func(key string, value interface{}) bool {
+-			info, ok := value.(*ProcessReader)
++			info, ok := value.(*processHandle)
+ 			if ok {
+ 				info.mu.Lock()
+ 				defer info.mu.Unlock()
+@@ -282,11 +300,11 @@ func (self ProcessAccessor) New(scope vfilter.Scope) (
+ 			for _, k := range result.lru.GetKeys() {
+ 				v, err := result.lru.Get(k)
+ 				if err == nil {
+-					reader := v.(*ProcessReader)
++					info := v.(*processHandle)
+ 
+-					reader.mu.Lock()
+-					reader.closeCache()
+-					reader.mu.Unlock()
++					info.mu.Lock()
++					info.closeCache()
++					info.mu.Unlock()
+ 				}
+ 			}
+ 			result.lru.Close()
+@@ -368,14 +386,14 @@ func (self *ProcessAccessor) OpenWithOSPath(
+ 
+ 	cached_any, err := self.lru.Get(pid_str)
+ 	if err == nil {
+-		info := cached_any.(*ProcessReader)
++		info := cached_any.(*processHandle)
+ 		info.mu.Lock()
+ 
+ 		// If the handle is already closed make a new one.
+ 		if info.in_use >= 0 {
+ 			info.in_use++
+ 			info.mu.Unlock()
+-			return info, nil
++			return info.newReader(), nil
+ 		}
+ 		info.mu.Unlock()
+ 	}
+@@ -390,8 +408,7 @@ func (self *ProcessAccessor) OpenWithOSPath(
+ 	processAccessorCurrentOpened.Inc()
+ 	processAccessorTotalOpened.Inc()
+ 
+-	result := &ProcessReader{
+-		pid:    pid,
++	result := &processHandle{
+ 		handle: proc_handle,
+ 		in_use: 1, // One user as we just return it to our caller.
+ 	}
+@@ -403,7 +420,7 @@ func (self *ProcessAccessor) OpenWithOSPath(
+ 	// Cache for next time.
+ 	self.lru.Set(pid_str, result)
+ 
+-	return result, nil
++	return result.newReader(), nil
+ }
+ 
+ func init() {
