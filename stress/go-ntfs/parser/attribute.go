@@ -464,6 +464,39 @@ func NewCompressedRangeReader(
 // Disk Offset 1391033  RelativeUrnOffset -1378931 (Length 8)
 // Disk Offset 1391033  RelativeUrnOffset 0 (Length 7)
 
+// splitRuns splits the runs at the end of each compression unit, so
+// that no run belongs to two units. Whole units in a run stay together.
+//
+// For example, a compressed unit which is followed by a unit of zeros is
+// stored as 2 clusters and 30 sparse clusters. We return 2 clusters, 14
+// sparse clusters and 16 sparse clusters.
+func splitRuns(runs []*Run, compression_unit_size int64) []*Run {
+	result := []*Run{}
+
+	// How much of the current unit is covered by the previous runs.
+	unit_offset := int64(0)
+
+	for _, run := range runs {
+		remaining := *run
+		for remaining.Length > 0 {
+			part := remaining
+			if unit_offset == 0 && part.Length >= compression_unit_size {
+				part.Length -= part.Length % compression_unit_size
+
+			} else if part.Length > compression_unit_size-unit_offset {
+				part.Length = compression_unit_size - unit_offset
+			}
+
+			result = append(result, &part)
+			unit_offset = (unit_offset + part.Length) % compression_unit_size
+			remaining.Offset += part.Length
+			remaining.Length -= part.Length
+		}
+	}
+
+	return result
+}
+
 // consumeRuns consumes whole compression units from the runs and
 // combines those runs into a single compressed run.
 func consumeRuns(runs []*Run, cluster_size int64,
@@ -473,6 +506,8 @@ func consumeRuns(runs []*Run, cluster_size int64,
 	var file_offset int64
 
 	result := []*MappedReader{}
+
+	runs = splitRuns(runs, compression_unit_size)
 
 	for idx := 0; idx < len(runs); idx++ {
 		run := runs[idx]
@@ -537,36 +572,23 @@ func consumeRuns(runs []*Run, cluster_size int64,
 			continue
 		}
 
-		// Gather runs into a compression unit. The last of these runs
-		// can continue in the next unit, so split it there.
+		// Gather runs into a compression unit
 		compression_unit := []*Run{}
 		total_size := int64(0)
 		total_compression_unit_length := int64(0)
 		last_run_is_sparse := false
-		for ; idx < len(runs); idx++ {
-			run := runs[idx]
-			length := run.Length
-			if length > compression_unit_size-total_size {
-				length = compression_unit_size - total_size
-			}
-
+		i := idx
+		for ; i < len(runs); i++ {
+			run := runs[i]
 			if run.RelativeUrnOffset != 0 {
-				compression_unit = append(compression_unit, &Run{
-					Offset:            run.Offset,
-					RelativeUrnOffset: run.RelativeUrnOffset,
-					Length:            length,
-				})
-				total_compression_unit_length += length
-				run.Offset += length
+				compression_unit = append(compression_unit, run)
+				total_compression_unit_length += run.Length
 			} else {
 				last_run_is_sparse = true
 			}
 
-			total_size += length
-			run.Length -= length
+			total_size += run.Length
 			if total_size >= compression_unit_size {
-				// Consider the rest of this run again.
-				idx--
 				break
 			}
 		}
@@ -578,8 +600,8 @@ func consumeRuns(runs []*Run, cluster_size int64,
 			debugLZNT1Decompress("compression_unit %d: %v\n", idx, c)
 		}
 
-		// The unit is sparse.
 		if len(compression_unit) == 0 {
+			// The unit is stored in several sparse runs.
 			result = append(result, &MappedReader{
 				FileOffset:  file_offset,
 				Length:      total_size,
@@ -588,11 +610,49 @@ func consumeRuns(runs []*Run, cluster_size int64,
 				Reader:      &NullReader{},
 			})
 			file_offset += total_size
-			continue
-		}
 
-		// The unit is not compressed, but it is stored in several runs.
-		if !last_run_is_sparse || total_size < compression_unit_size {
+		} else if last_run_is_sparse && total_size == compression_unit_size {
+			// Insert a compression run.
+			new_run := &MappedReader{
+				FileOffset:   file_offset,
+				TargetOffset: run.Offset, // Offset of run on disk
+
+				// Take up the entire compression unit
+				Length:           compression_unit_size,
+				CompressedLength: run.Length,
+				ClusterSize:      cluster_size,
+				IsSparse:         false,
+				Reader:           disk_reader,
+			}
+			result = append(result, new_run)
+			file_offset += new_run.Length
+
+			if len(compression_unit) > 1 {
+				// Create new mappings for the compression_unit
+				new_run.CompressedLength = total_compression_unit_length
+				new_run.TargetOffset = 0
+				ranged_reader := &RangeReader{}
+
+				new_run.Reader = ranged_reader
+				offset := int64(0)
+				for _, r := range compression_unit {
+					ranged_reader.runs = append(
+						ranged_reader.runs, &MappedReader{
+							FileOffset:       offset,
+							TargetOffset:     r.Offset,
+							Length:           r.Length,
+							CompressedLength: 0,
+							ClusterSize:      cluster_size,
+							IsSparse:         false,
+							Reader:           disk_reader,
+						})
+					offset += r.Length
+				}
+			}
+
+		} else {
+			// The unit is not compressed, but it is stored in several
+			// runs.
 			for _, r := range compression_unit {
 				result = append(result, &MappedReader{
 					FileOffset:   file_offset,
@@ -603,45 +663,10 @@ func consumeRuns(runs []*Run, cluster_size int64,
 				})
 				file_offset += r.Length
 			}
-			continue
 		}
 
-		// Insert a compression run.
-		new_run := &MappedReader{
-			FileOffset:   file_offset,
-			TargetOffset: compression_unit[0].Offset, // Offset of run on disk
-
-			// Take up the entire compression unit
-			Length:           compression_unit_size,
-			CompressedLength: total_compression_unit_length,
-			ClusterSize:      cluster_size,
-			IsSparse:         false,
-			Reader:           disk_reader,
-		}
-		result = append(result, new_run)
-		file_offset += new_run.Length
-
-		if len(compression_unit) > 1 {
-			// Create new mappings for the compression_unit
-			new_run.TargetOffset = 0
-			ranged_reader := &RangeReader{}
-
-			new_run.Reader = ranged_reader
-			offset := int64(0)
-			for _, r := range compression_unit {
-				ranged_reader.runs = append(
-					ranged_reader.runs, &MappedReader{
-						FileOffset:       offset,
-						TargetOffset:     r.Offset,
-						Length:           r.Length,
-						CompressedLength: 0,
-						ClusterSize:      cluster_size,
-						IsSparse:         false,
-						Reader:           disk_reader,
-					})
-				offset += r.Length
-			}
-		}
+		// Continue after the last run of this unit.
+		idx = i
 	}
 
 	return result

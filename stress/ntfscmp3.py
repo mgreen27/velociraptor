@@ -6,7 +6,7 @@ src = open(r"X:\stress\ntfscmp.py").read()
 exec(src[:src.index("os.makedirs(W + r\"\\c\", exist_ok=True)")])
 md5 = lambda d: hashlib.md5(d).hexdigest()
 os.makedirs(W, exist_ok=True)
-EXES = ("new.exe", "fixed.exe")
+EXES = tuple(os.environ.get("EXES", "new.exe fixed.exe").split())
 
 
 def diskpart(text):
@@ -135,14 +135,14 @@ logs = small[len(cases):]
 check("event logs", logs)
 json.dump(logs, open(W + r"\l.json", "w"))
 ev = {}
-for exe, acc in (("new.exe", "file"), ("new.exe", "ntfs"), ("fixed.exe", "ntfs")):
+for exe, acc in ((EXES[0], "file"),) + tuple((x, "ntfs") for x in EXES):
     rows, err = query(exe, '''
 LET Files = SELECT * FROM parse_json_array(data=read_file(filename=List, length=100000000))
 SELECT I, { SELECT count() AS C FROM parse_evtx(filename=P, accessor="%s") GROUP BY 1 } AS N FROM Files''' % acc, "List=" + W + r"\l.json")
     ev[exe, acc] = {x["I"]: x["N"] or 0 for x in rows}
-base = ev["new.exe", "file"]
+base = ev[EXES[0], "file"]
 say("events with the file API: %d in %d logs" % (sum(base.values()), sum(v > 0 for v in base.values())))
-for k in (("new.exe", "ntfs"), ("fixed.exe", "ntfs")):
+for k in [(x, "ntfs") for x in EXES]:
     d = ev[k]
     say("events with raw NTFS, %s: %d, logs that differ: %d %s" % (k[0], sum(d.values()), sum(d.get(i, 0) != base[i] for i in base),
         [(i, base[i], d.get(i, 0)) for i in base if d.get(i, 0) != base[i]][:5]))
