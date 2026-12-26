@@ -28,6 +28,9 @@ func TestSanitize(t *testing.T) {
 		"foo.",
 
 		"../../foo.",
+
+		"foo_.",
+		"bar.db.",
 	} {
 		sanitized := SanitizeString(name)
 		unsanitized := UnsanitizeComponent(sanitized)
@@ -56,6 +59,8 @@ func TestSanitizeForZip(t *testing.T) {
 
 		// Windows can not represent a name with a trailing .
 		"foo.",
+
+		"foo\uFFFDbar",
 	} {
 		sanitized := SanitizeStringForZip(name)
 		unsanitized := UnsanitizeComponentForZip(sanitized)

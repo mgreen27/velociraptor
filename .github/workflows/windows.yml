@@ -10,10 +10,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - name: master_newlib
-          sha: 526d53cac739d77538665b806a40372dc027f76f
-        - name: all_newlib
-          sha: d3bb90860ee1d7886b5e2564459ce3212f231193
+        - name: yara-ntfs
+          sha: 86b42fec9d854d6378ddcefdefe945b8f6a59966
+        - name: update-go-ntfs
+          sha: 386d7d1c2b9fbee5e24d40db91a37cb52955b036
+        - name: all
+          sha: def898ae455edd72c1076d09a16113a84cd09ae6
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
