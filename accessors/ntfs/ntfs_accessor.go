@@ -302,6 +302,7 @@ func (self *readAdapter) Ranges() []uploads.Range {
 	return result
 }
 
+// See uploads.FragmentedReader
 func (self *readAdapter) JoinedRanges() []uploads.Range {
 	result := []uploads.Range{}
 	for _, rng := range self.Ranges() {

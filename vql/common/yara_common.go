@@ -22,11 +22,11 @@ type YaraResult struct {
 	FileName *accessors.OSPath
 }
 
-// Scans the data from the start to the end offset. Returns the offset
-// it got to, and true when we do not need any more hits.
+// Scans the data between these offsets. Returns the offset it got to,
+// and true if we do not need any more hits.
 type rangeScanner func(start, end uint64) (pos uint64, done bool)
 
-// Scans all the ranges of the reader which have data.
+// Scans all the ranges which have data.
 func scanRanges(
 	reader uploads.RangeReader, start, end uint64, scan rangeScanner) {
 
@@ -47,12 +47,13 @@ func scanRanges(
 				return pos, done
 			}
 
-			// One of the fragments can not be read. Scan the rest of
-			// them separately so we only miss this one.
-			return end, scanEachRange(ranges, pos, end, scan)
+			// We can not read one of the fragments. Scan the rest
+			// separately, so we only miss this one.
+			return end, scanEachRange(ranges, max(pos, start), end, scan)
 		})
 }
 
+// Returns true if we do not need any more hits.
 func scanEachRange(
 	ranges []uploads.Range, start, end uint64, scan rangeScanner) bool {
 	for _, rng := range ranges {

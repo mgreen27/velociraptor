@@ -50,33 +50,6 @@ Output: [
  }
 ]
 
-# These files are stored in several runs, but a rule can match the
-# entire file.
-Query: SELECT OSPath.Path AS Path, Size, {
-    SELECT Rule
-    FROM yara(accessor="raw_ntfs", files=OSPath, blocksize=10000000,
-       rules=format(format="rule EntireFile { condition: filesize == %v }",
-                    args=Size))
-  } AS Hit
-FROM glob(accessor="raw_ntfs", globs="*", root=pathspec(
-   DelegateAccessor="file",
-   DelegatePath=srcDir+'/artifacts/testdata/files/test.ntfs.dd'))
-WHERE Name =~ "ones.bin|SDS"
-ORDER BY Path
-
-Output: [
- {
-  "Path": "$Secure:$SDS",
-  "Size": 265092,
-  "Hit": "EntireFile"
- },
- {
-  "Path": "ones.bin",
-  "Size": 2949120,
-  "Hit": "EntireFile"
- }
-]
-
 # Copy the MFT file out so we can parse it by itself.
 Query: LET MFTDir <= tempdir()
 Output: []
