@@ -4,7 +4,7 @@ on:
 
 jobs:
   compare:
-    name: compare NTFS scans
+    name: check compressed files
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -28,22 +28,12 @@ jobs:
         go run make.go -v BasicAssets
         TAGS="velomain server_vql extras release yara disable_gui goexperiment.nojsonv2 disable_grpc_modules"
         go build -o output/new.exe -tags "$TAGS" -ldflags="-w -s" ./bin/
-        git diff --stat 977c7cb HEAD -- accessors uploads vql | cat
-        git checkout -q 977c7cb -- accessors uploads vql
-        go build -o output/master.exe -tags "$TAGS" -ldflags="-w -s" ./bin/
+        go mod edit -replace www.velocidex.com/golang/go-ntfs=./stress/go-ntfs
+        go build -o output/fixed.exe -tags "$TAGS" -ldflags="-w -s" ./bin/
+        go version -m output/new.exe | grep -A1 go-ntfs
+        go version -m output/fixed.exe | grep -A1 go-ntfs
         ls -la output
-        mkdir -p /c/cmp
-        curl -sSfL -o /c/cmp/yara_x_capi.dll https://github.com/Velocidex/yara-x-go/releases/download/0.1/yara_x_capi.dll
 
     - name: Compare
       shell: cmd
-      run: python -I X:\stress\ntfscmp2.py
-
-    - name: Keep the small volume
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-      if: always()
-      with:
-        name: small
-        path: |
-          output/small.vhd.gz
-          output/small.json
+      run: python -I X:\stress\ntfscmp3.py
