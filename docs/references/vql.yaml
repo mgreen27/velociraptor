@@ -3872,6 +3872,7 @@
     Since a collection can collect multiple artifacts you must
     specify the artifact you are interested in.
   type: Plugin
+  version: 1
   args:
   - name: artifact
     type: string
@@ -3887,11 +3888,14 @@
     type: string
     description: The client id to extract
     required: true
+  - name: start_row
+    type: int64
+    description: Start reading the result set from this row
   category: server
   metadata:
     File: vql/server/flows/results.go
     Fn: www.velocidex.com/golang/velociraptor/vql/server/flows.FlowResultsPlugin.Info
-    Line: "589"
+    Line: "601"
     permissions: READ_RESULTS
   platforms:
   - darwin_amd64_cgo
@@ -5164,7 +5168,7 @@
     FROM scope()
     ```
   type: Function
-  version: 4
+  version: 5
   args:
   - name: description
     type: string
@@ -5205,6 +5209,9 @@
   - name: pause
     type: bool
     description: If specified the new hunt will be in the paused state
+  - name: client_limit
+    type: uint64
+    description: Schedule the hunt on at most this many clients
   - name: include_labels
     type: string
     description: If specified only include these labels
@@ -5233,7 +5240,7 @@
   metadata:
     File: vql/server/hunts/create.go
     Fn: www.velocidex.com/golang/velociraptor/vql/server/hunts.ScheduleHuntFunction.Info
-    Line: "316"
+    Line: "279"
     permissions: START_HUNT,ORG_ADMIN
   platforms:
   - darwin_amd64_cgo
@@ -5334,6 +5341,46 @@
   - linux_arm64_cgo
   - windows_386_cgo
   - windows_amd64_cgo
+- name: hunt_estimate
+  description: Count the clients a hunt with these conditions would schedule on.
+  type: Function
+  args:
+  - name: include_labels
+    type: string
+    description: If specified only include these labels
+    repeated: true
+  - name: exclude_labels
+    type: string
+    description: If specified exclude these labels
+    repeated: true
+  - name: os
+    type: string
+    description: If specified target this OS
+  - name: hostname_regex
+    type: string
+    description: If specified only include clients with a hostname or FQDN that matches
+      this regex
+  - name: metadata
+    type: ordereddict.Dict
+    description: If specified only include clients whose metadata matches each key's
+      regex (or every regex in a list)
+  - name: last_active
+    type: uint64
+    description: If specified only count clients seen within this many seconds
+  metadata:
+    File: vql/server/hunts/estimate.go
+    Fn: www.velocidex.com/golang/velociraptor/vql/server/hunts.HuntEstimateFunction.Info
+    Line: "91"
+    execution: master
+    permissions: READ_RESULTS
+  platforms:
+  - darwin_amd64_cgo
+  - darwin_arm64_cgo
+  - linux_amd64_cgo
+  - linux_amd64_cgo_sumo
+  - linux_arm64_cgo
+  - windows_386_cgo
+  - windows_amd64_cgo
 - name: hunt_flows
   description: |
     Retrieve the flows launched by a hunt.
@@ -5344,7 +5391,7 @@
     You can use this to figure out if all the collections were
     successful by looking at the result of each flow object.
   type: Plugin
-  version: 2
+  version: 3
   args:
   - name: hunt_id
     type: string
@@ -5353,9 +5400,6 @@
   - name: start_row
     type: int64
     description: The first row to show (used for paging).
-  - name: limit
-    type: int64
-    description: Number of rows to show (used for paging).
   - name: basic_info
     type: bool
     description: If specified we only return basic information like flow id and client
@@ -5364,7 +5408,7 @@
   metadata:
     File: vql/server/hunts/hunts.go
     Fn: www.velocidex.com/golang/velociraptor/vql/server/hunts.HuntFlowsPlugin.Info
-    Line: "480"
+    Line: "474"
     permissions: READ_RESULTS
   platforms:
   - darwin_amd64_cgo
@@ -5493,7 +5537,7 @@
     type: string
     description: Update hunt description
   - name: expires
-    type: time.Time
+    type: Any
     description: Update hunt expiry
   - name: add_labels
     type: string
@@ -5507,7 +5551,7 @@
   metadata:
     File: vql/server/hunts/stop.go
     Fn: www.velocidex.com/golang/velociraptor/vql/server/hunts.UpdateHuntFunction.Info
-    Line: "147"
+    Line: "160"
     permissions: START_HUNT
   platforms:
   - darwin_amd64_cgo
@@ -10482,53 +10526,24 @@
 - name: profile
   description: Returns a profile dump from the running process.
   type: Plugin
-  version: 2
+  version: 3
   args:
-  - name: allocs
-    type: bool
-    description: A sampling of all past memory allocations
-  - name: block
-    type: bool
-    description: Stack traces that led to blocking on synchronization primitives
-  - name: goroutine
-    type: bool
-    description: Stack traces of all current goroutines
-  - name: heap
-    type: bool
-    description: A sampling of memory allocations of live objects.
-  - name: mutex
-    type: bool
-    description: Stack traces of holders of contended mutexes
-  - name: profile
-    type: bool
-    description: CPU profile.
-  - name: trace
-    type: bool
-    description: CPU trace.
-  - name: debug
-    type: int64
-    description: Debug level
-  - name: logs
-    type: bool
-    description: Recent logs
-  - name: queries
-    type: bool
-    description: Recent Queries run
-  - name: metrics
-    type: bool
-    description: Collect metrics
-  - name: duration
-    type: int64
-    description: Duration of samples (default 30 sec)
   - name: type
     type: string
-    description: The type of profile (this is a regex of debug output types that will
-      be shown).
+    description: A regex of the profile types to collect (default all). Types are the
+      Go runtime profiles (allocs block goroutine heap mutex profile trace) and all
+      the registered debug profile writers (e.g. logs RecentQueries Metrics).
+  - name: debug
+    type: int64
+    description: Debug level for the Go runtime profiles
+  - name: duration
+    type: int64
+    description: Duration of the CPU profile and trace samples (default 30 sec)
   category: developer
   metadata:
     File: vql/golang/profile.go
     Fn: www.velocidex.com/golang/velociraptor/vql/golang.ProfilePlugin.Info
-    Line: "299"
+    Line: "262"
     permissions: MACHINE_STATE
   platforms:
   - darwin_amd64_cgo
@@ -15012,17 +15027,19 @@
   category: windows
 - name: verify
   description: |
-    verify an artifact
+    verify an artifact or a VQL query
 
-    This function will verify the artifact and flag any potential errors or warnings.
+    This function will verify the artifact or query and flag any potential errors or warnings.
   type: Function
-  version: 2
+  version: 3
   args:
   - name: artifact
     type: string
     description: The artifact to verify. This can be an artifact source in yaml or
       json or the name of an artifact
-    required: true
+  - name: query
+    type: string
+    description: Verify this VQL instead of an artifact
   - name: repository
     type: string
     description: The repository to use for verification, if not set, we default to
@@ -15034,7 +15051,7 @@
   metadata:
     File: vql/golang/verify.go
     Fn: www.velocidex.com/golang/velociraptor/vql/golang.VerifyFunction.Info
-    Line: "131"
+    Line: "145"
   platforms:
   - darwin_amd64_cgo
   - darwin_arm64_cgo
