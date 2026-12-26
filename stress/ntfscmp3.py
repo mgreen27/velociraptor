@@ -88,10 +88,12 @@ def check(name, files):
         name, len(files), sum(f["Size"] for f in files) >> 20,
         sum(k["zero after compressed"] > 0 for k in kind.values()), sum(k["split"] > 0 for k in kind.values())))
     for exe in EXES:
+        t = time.time()
         h = hashes(exe, files)
+        t = time.time() - t
         bad = [f for f in files if h.get(f["I"]) != want[f["I"]]]
-        say("%-10s wrong content: %d (zero after compressed: %d, split unit: %d, none of these: %d)" % (
-            exe, len(bad), sum(kind[f["I"]]["zero after compressed"] > 0 for f in bad), sum(kind[f["I"]]["split"] > 0 for f in bad),
+        say("%-10s wrong content: %d in %.1f s (zero after compressed: %d, split unit: %d, none of these: %d)" % (
+            exe, len(bad), t, sum(kind[f["I"]]["zero after compressed"] > 0 for f in bad), sum(kind[f["I"]]["split"] > 0 for f in bad),
             sum(kind[f["I"]]["zero after compressed"] == 0 and kind[f["I"]]["split"] == 0 for f in bad)))
         for f in bad[:6]:
             say("    ", f["S"], f["Size"], kind[f["I"]])
@@ -116,8 +118,8 @@ small = []
 for n, d in cases.items():
     open("S:\\c\\" + n, "wb").write(d)
     small.append(dict(I=n, P="S:\\c\\" + n, S=n, Size=len(d)))
-sh("wevtutil", "epl", "System", r"C:\cmp\System.evtx")
-for p in sorted(glob.glob(r"C:\Windows\System32\winevt\Logs\*.evtx")) + [r"C:\cmp\System.evtx"]:
+sh("wevtutil", "epl", "System", r"C:\cmp\Exported.evtx")
+for p in sorted(glob.glob(r"C:\Windows\System32\winevt\Logs\*.evtx")) + [r"C:\cmp\Exported.evtx"]:
     try:
         d = open(p, "rb").read()
         if len(d) > 20 << 20:
@@ -153,7 +155,7 @@ for n in ("text_zero_text", "text_zerotail", "random_zero_text"):
         query_out = sh(os.path.join(OUT, exe), "query", "SELECT upload(accessor='ntfs', file=F, name='x') AS U FROM scope()", "--env", "F=S:\\c\\" + n, "--dump_dir", o, "--format", "jsonl")
         got = [os.path.join(r, f) for r, _, fs in os.walk(o) for f in fs]
         data = b"".join(open(g, "rb").read() for g in got if not g.endswith(".idx"))
-        idx = [json.loads(open(g).read()) for g in got if g.endswith(".idx")]
+        idx = [[json.loads(l) for l in open(g) if l.strip()] for g in got if g.endswith(".idx")]
         full = bytearray(len(cases[n]))
         if idx:
             for r in idx[0]:
@@ -161,6 +163,25 @@ for n in ("text_zero_text", "text_zerotail", "random_zero_text"):
         else:
             full = data
         say("upload %-18s %-10s right: %s (%d bytes stored, index %s)" % (n, exe, bytes(full) == cases[n], len(data), bool(idx)))
+
+# Uploads of event logs, with the holes put back from the index
+for exe in EXES:
+    wrong = lost = 0
+    for n, f in enumerate(logs[:60]):
+        o = r"C:\cmp\ul_%s_%d" % (exe[:-4], n)
+        os.makedirs(o, exist_ok=True)
+        sh(os.path.join(OUT, exe), "query", "SELECT upload(accessor='ntfs', file=F, name='x') AS U FROM scope()", "--env", "F=" + f["P"], "--dump_dir", o, "--format", "jsonl")
+        got = [os.path.join(r, x) for r, _, fs in os.walk(o) for x in fs]
+        data = b"".join(open(g, "rb").read() for g in got if not g.endswith(".idx"))
+        idx = [[json.loads(l) for l in open(g) if l.strip()] for g in got if g.endswith(".idx")]
+        full = bytearray(f["Size"])
+        if idx:
+            for r in idx[0]:
+                full[r["original_offset"]:r["original_offset"] + r["file_length"]] = data[r["file_offset"]:r["file_offset"] + r["file_length"]]
+        else:
+            full = data
+        wrong += bytes(full) != open(f["P"], "rb").read()
+    say("uploads of %d event logs, %s: %d wrong" % (len(logs[:60]), exe, wrong))
 
 # --- Real files on C:
 os.makedirs(W + r"\c", exist_ok=True)
