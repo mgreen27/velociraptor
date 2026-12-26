@@ -498,10 +498,10 @@ sources:
 	})
 }
 
-// Test that modifying artifacts quickly results in only one event
-// table restart.
+// Rapid artifact changes should coalesce and install the final version.
 func (self *ServerMonitoringTestSuite) TestUpdateDebounceWhenArtifactModified() {
 	run_count := int64(0)
+	last_step := int64(-1)
 
 	vql_subsystem.OverridePlugin(
 		vfilter.GenericListPlugin{
@@ -510,7 +510,9 @@ func (self *ServerMonitoringTestSuite) TestUpdateDebounceWhenArtifactModified() 
 				ctx context.Context, scope vfilter.Scope,
 				args *ordereddict.Dict) []vfilter.Row {
 
+				step, _ := args.GetInt64("step")
 				atomic.AddInt64(&run_count, 1)
+				atomic.StoreInt64(&last_step, step)
 
 				return nil
 			},
@@ -526,9 +528,9 @@ name: TestArtifactCount
 type: SERVER_EVENT
 sources:
 - query: |
-    SELECT * FROM register_run_count()
+    SELECT * FROM register_run_count(step=%d)
     WHERE log(message="Step %%v!", dedup=-1, args=%d)
-`, i), "")
+`, i, i), "")
 
 		assert.NoError(self.T(), err)
 	}
@@ -553,16 +555,20 @@ sources:
 	})
 
 	// Add the new custom artifacts to the repository many times
-	for i := 0; i < 5; i++ {
+	for i := 1; i <= 5; i++ {
 		set_artifact(i)
 	}
 
-	// Wait for the debounce to fire.
-	time.Sleep(time.Second)
+	// Wait until the last update is active.
+	vtesting.WaitUntil(10*time.Second, self.T(), func() bool {
+		return atomic.LoadInt64(&last_step) == 5
+	})
 
-	// Overall we should run the query only one more time as all the
-	// others were debounced.
-	assert.Equal(self.T(), int64(2), atomic.LoadInt64(&run_count))
+	// Updates within the same second were debounced into one restart,
+	// so there are fewer restarts than updates. The exact number
+	// depends on how many of these windows the updates touched.
+	count := atomic.LoadInt64(&run_count)
+	assert.True(self.T(), count >= 2 && count < 6, "Run count %v", count)
 }
 
 // Make sure watch monitoring can follow server event streams.

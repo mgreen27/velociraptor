@@ -214,18 +214,12 @@ func (self *ShellSessionTestSuite) TestBashShellUnstateful() {
 	assert.NoError(self.T(), err)
 
 	// Wait for the new results to be added.
-	/*
-		vtesting.WaitUntil(50*time.Second, self.T(), func() bool {
-			flow, err = launcher.GetFlowDetails(
-				self.Ctx, self.ConfigObj, services.GetFlowOptions{},
-				self.ClientId, flow_id)
-			assert.NoError(self.T(), err)
-
-			return flow.Context.TotalCollectedRows >= 4
-		})
-	*/
-	time.Sleep(time.Second * 4)
-	golden.Set("Second command", self.getRows(artifact_name, flow_id))
+	var rows []vfilter.Row
+	vtesting.WaitUntil(30*time.Second, self.T(), func() bool {
+		rows = self.getRows(artifact_name, flow_id)
+		return len(rows) >= 4
+	})
+	golden.Set("Second command", rows)
 	goldie.Assert(self.T(), "TestBashShellUnstateful",
 		json.MustMarshalIndent(golden))
 }
@@ -353,7 +347,8 @@ func (self *ShellSessionTestSuite) getRows(
 	file_store_factory := file_store.GetFileStore(self.ConfigObj)
 	rs_reader, err := result_sets.NewResultSetReader(
 		file_store_factory, path_manager.Path())
-	assert.NoError(self.T(), err)
+	require.NoError(self.T(), err)
+	defer rs_reader.Close()
 
 	for row := range rs_reader.Rows(self.Ctx) {
 		comm, _ := row.GetString("Command")

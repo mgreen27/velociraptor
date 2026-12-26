@@ -352,6 +352,11 @@ FROM scope()
 	golden := ""
 
 	for depth := 1; depth < 8; depth++ {
+		// This is still set from the last round.
+		mu.Lock()
+		plugin_update_done = false
+		mu.Unlock()
+
 		// Just build a standard scope.
 		builder := services.ScopeBuilder{
 			Config:     self.ConfigObj,

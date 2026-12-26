@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"www.velocidex.com/golang/velociraptor/file_store/api"
 	"www.velocidex.com/golang/velociraptor/file_store/directory"
-	"www.velocidex.com/golang/velociraptor/vtesting"
 )
 
 func (self *TestSuite) TestListener() {
@@ -73,11 +72,11 @@ func (self *TestSuite) TestListenerPreserveTypes() {
 		Set("B", uint64(9223372036854775808))
 	listener.Send(event_source)
 
-	vtesting.WaitUntil(time.Second*10, self.T(), func() bool {
-		// Make sure we wrote to the buffer file.
-		size, _ := listener.Debug().GetInt64("Size")
-		return size > directory.FirstRecordOffset
-	})
+	// Make sure the event went through the buffer file. The file itself
+	// is removed as soon as the pump has read it, but the listener
+	// stays in this mode until somebody reads the event.
+	active, _ := listener.Debug().Get("file_buffer_active")
+	assert.Equal(self.T(), true, active)
 
 	events := []*ordereddict.Dict{}
 	wg := &sync.WaitGroup{}
