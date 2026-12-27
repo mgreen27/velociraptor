@@ -17,5 +17,14 @@ Queries:
   # Find remote as well
   - SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', LocalFilesystemOnly=FALSE)
 
+  # Include remote paths but exclude /home
+  - SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', LocalFilesystemOnly=FALSE, ExcludePathRegex='^/home')
+
+  # Disable path exclusions but keep the local device filter
+  - SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', ExcludePathRegex='')
+
+  # Disable both filters
+  - SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', LocalFilesystemOnly=FALSE, ExcludePathRegex='')
+
   # Force to search in proc (risky!)
   - SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', ExcludePathRegex='^/unused')

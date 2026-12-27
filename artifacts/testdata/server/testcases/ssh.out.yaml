@@ -84,6 +84,77 @@ Output: [
  }
 ]
 
+# Include remote paths but exclude /home
+Query: SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', LocalFilesystemOnly=FALSE, ExcludePathRegex='^/home')
+Output: [
+ {
+  "OSPath": "/proc/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ },
+ {
+  "OSPath": "/remote/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ }
+]
+
+# Disable path exclusions but keep the local device filter
+Query: SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', ExcludePathRegex='')
+Output: [
+ {
+  "OSPath": "/home/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ },
+ {
+  "OSPath": "/proc/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ }
+]
+
+# Disable both filters
+Query: SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', LocalFilesystemOnly=FALSE, ExcludePathRegex='')
+Output: [
+ {
+  "OSPath": "/home/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ },
+ {
+  "OSPath": "/proc/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ },
+ {
+  "OSPath": "/remote/key.pem",
+  "KeyType": "PKCS8",
+  "Cipher": "none",
+  "Header": "BEGIN RSA PRIVATE KEY",
+  "PublicKey": "",
+  "_Source": "Linux.Ssh.PrivateKeys"
+ }
+]
+
 # Force to search in proc (risky!)
 Query: SELECT * FROM Artifact.Linux.Ssh.PrivateKeys(KeyGlobs='/*/*.pem', ExcludePathRegex='^/unused')
 Output: [
