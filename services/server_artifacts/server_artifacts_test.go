@@ -332,27 +332,15 @@ func (self *ServerArtifactsTestSuite) TestServerArtifactsMultiSource() {
 	closer := utils.MockTime(utils.NewMockClock(time.Unix(10, 10)))
 	defer closer()
 
-	self.LoadArtifacts(`
-name: TestMultiSource
-type: SERVER
-sources:
-- name: Source1
-  precondition: SELECT 1 FROM scope()
-  query: |
-    SELECT "Source1" AS Source, log(message="Oops", level="ERROR") AS Error
-    FROM scope()
-
-- name: Source2
-  precondition: SELECT 1 FROM scope()
-  query: SELECT "Source2" AS Source FROM scope()
-`)
+	self.LoadArtifacts(string(vtesting.ReadFile(self.T(),
+		"../../artifacts/testdata/files/TestMultiSource.yaml")))
 	details, err := self.ScheduleAndWait("TestMultiSource", "admin", "F.1234", nil)
-	assert.NoError(self.T(), err)
+	self.Require().NoError(err)
 
 	// The flow is stored once more after the completion message was
 	// sent.
 	launcher, err := services.GetLauncher(self.ConfigObj)
-	assert.NoError(self.T(), err)
+	self.Require().NoError(err)
 
 	vtesting.WaitUntil(5*time.Second, self.T(), func() bool {
 		details, err = launcher.GetFlowDetails(
@@ -361,45 +349,20 @@ sources:
 		return err == nil && details.Context.UserNotified
 	})
 
-	// Two rows are collected
-	assert.Equal(self.T(), uint64(2), details.Context.TotalCollectedRows)
-
-	// The collection is marked as an error because one of the queries
-	// is an error.
-	assert.Equal(self.T(), flows_proto.ArtifactCollectorContext_ERROR,
-		details.Context.State)
-
-	// Two QueryStats are provided
-	assert.Equal(self.T(), 2, len(details.Context.QueryStats))
-
-	// The counters can advance even if writes are lost. Check both
-	// result sets and the shared log, regardless of query order.
+	// The VQL golden checks the returned rows and messages. Its readers
+	// skip malformed JSONL, so decode every line of the raw files here.
 	flow := paths.NewFlowPathManager(details.Context.ClientId, details.Context.SessionId)
 	logs := test_utils.FileReadRows(self.T(), self.ConfigObj, flow.Log())
 	assert.Equal(self.T(), details.Context.TotalLogs, uint64(len(logs)))
 
-	var messages []string
-	for _, row := range logs {
-		message, _ := row.GetString("message")
-		messages = append(messages, message)
-	}
-	assert.Contains(self.T(), messages, "Oops")
-
-	for _, source := range []string{"Source1", "Source2"} {
-		name := "TestMultiSource/" + source
-		assert.Contains(self.T(), strings.Join(messages, "\n"), name)
-
+	for _, name := range details.Context.ArtifactsWithResults {
 		result := artifacts.NewArtifactPathManagerWithMode(self.ConfigObj,
 			details.Context.ClientId, details.Context.SessionId, name, artifact_modes.MODE_SERVER)
 		rows := test_utils.FileReadRows(self.T(), self.ConfigObj, result.Path())
 		assert.Equal(self.T(), 1, len(rows), name)
-		for _, row := range rows {
-			value, _ := row.GetString("Source")
-			assert.Equal(self.T(), source, value, name)
-		}
 	}
 
-	// Sort those for golden comparison
+	// Compare the complete flow context independently of query order.
 	sort.Slice(details.Context.QueryStats, func(i, j int) bool {
 		return details.Context.QueryStats[i].ErrorMessage <
 			details.Context.QueryStats[j].ErrorMessage

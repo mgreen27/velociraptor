@@ -1,0 +1,12 @@
+name: TestMultiSource
+type: SERVER
+sources:
+- name: Source1
+  precondition: SELECT 1 FROM scope()
+  query: |
+    SELECT "Source1" AS Source, log(message="Oops", level="ERROR") AS Error
+    FROM scope()
+
+- name: Source2
+  precondition: SELECT 1 FROM scope()
+  query: SELECT "Source2" AS Source FROM scope()
