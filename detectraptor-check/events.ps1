@@ -49,17 +49,24 @@ elseif ($Stage -eq 'files') {
     }
 }
 elseif ($Stage -eq 'defender') {
-    # A scan of the harmless EICAR test file, to get real detection events.
-    Get-MpComputerStatus | Format-List AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion
-    $excluded = (Get-MpPreference).ExclusionPath
-    "Excluded paths: $excluded"
-    if ($excluded) { Remove-MpPreference -ExclusionPath $excluded }
+    # Scan the harmless EICAR test file, to get real detection events.
+    $before = Get-MpPreference
+    "Excluded: $($before.ExclusionPath) / $($before.ExclusionExtension) / $($before.ExclusionProcess)"
+    foreach ($path in $before.ExclusionPath) { Remove-MpPreference -ExclusionPath $path }
+    Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false
+    Start-Sleep 20
+    "Excluded now: $((Get-MpPreference).ExclusionPath)"
+    Get-MpComputerStatus | Format-List AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion
     $folder = 'C:\DetectRaptorCheck'
     New-Item -ItemType Directory -Force $folder | Out-Null
     $text = 'X5O!P%@AP[4\PZX54(P^)7CC)7}' + '$' + 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!' + '$H+H*'
-    [IO.File]::WriteAllText("$folder\eicar.txt", $text)
+    foreach ($name in 'eicar.com', 'eicar.txt') {
+        try { [IO.File]::WriteAllText("$folder\$name", $text); Get-Content "$folder\$name" } catch { "$name $_" }
+    }
+    Start-Sleep 10
     & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $folder
     Start-Sleep 30
+    Get-MpThreatDetection | Format-List ThreatID, Resources, ActionSuccess
     Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 15 |
         Format-Table TimeCreated, Id, LevelDisplayName -AutoSize
 }
