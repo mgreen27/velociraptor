@@ -4,7 +4,7 @@ from ctypes import wintypes
 
 EXE = os.path.abspath(r"output\velociraptor.exe")
 DEFS = os.path.abspath(r"detectraptor-check\defs")
-OUT = r"D:\check"
+OUT = os.path.join(os.environ.get("RUNNER_TEMP", r"D:\\"), "check")
 os.makedirs(OUT, exist_ok=True)
 
 
@@ -141,6 +141,59 @@ def mft():
     by_rule(names, lambda row: row["RuleID"], samples=2)
     master = collect("master", "MFT", timeout=2400)
     compare("master and the faster filter", master, grouped, key, show=60)
+
+
+def vql(query):
+    result = subprocess.run([EXE, "query", "--format=jsonl", query], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        print(result.stderr[-600:])
+    return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+
+def shape(text):
+    """Replace the parts of a pipe name that change with every start."""
+    text = re.sub(r"(?i)\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?", "<guid>", text)
+    text = re.sub(r"(?i)[0-9a-f]{16,}", "<hex>", text)
+    return re.sub(r"\d+", "#", text)
+
+
+def pipes():
+    import csv
+    table = {}
+    for version in ("fixes", "pipes"):
+        with open(os.path.join(DEFS, version, "NamedPipes.csv"), encoding="utf-8", newline="") as stream:
+            table[version] = list(csv.DictReader(stream))
+    seen = collections.Counter()
+    for row in vql("SELECT ProcPid, ProcName, Exe, Name FROM Artifact.Windows.System.Handles(Files='Y') WHERE Name =~ 'NamedPipe'"):
+        seen["handle", row["Name"].replace("\\Device\\NamedPipe\\", ""), str(row["Exe"])] += 1
+    for name in os.listdir("\\\\.\\pipe\\"):
+        if not any(key[1] == name for key in seen):
+            seen["name only", name, "-"] += 1
+    sysmon = r"C:\Windows\System32\winevt\Logs\Microsoft-Windows-Sysmon%4Operational.evtx"
+    if os.path.exists(sysmon):
+        for row in vql("SELECT System.EventID.Value AS ID, EventData.PipeName AS Name, EventData.Image AS Exe, count() AS N "
+                       f"FROM parse_evtx(filename='{sysmon.replace(chr(92), '/')}') WHERE ID IN (17, 18) GROUP BY ID, Name, Exe"):
+            seen[f"sysmon {row['ID']}", str(row["Name"]).lstrip("\\"), str(row["Exe"])] += row["N"]
+    shapes = collections.Counter()
+    for (kind, name, exe), count in seen.items():
+        shapes[kind, shape(name), re.sub(r"\d[\d.]{5,}", "<version>", exe)] += count
+    print(f"  {len(seen)} different pipes, {len(shapes)} after removing numbers", flush=True)
+    for (kind, name, exe), count in sorted(shapes.items(), key=lambda item: (item[0][1].lower(), item[0])):
+        print(f"    {kind:10} {count:5}x {name[:110]:60} {exe}")
+    for version, rules in table.items():
+        print(f"  Rules of {version} that match, without stopping at the first one:")
+        for (kind, name, exe), count in sorted(seen.items()):
+            for rule in rules:
+                if re.search(rule["PipeRegex"], name, re.I):
+                    skipped = bool(rule["IgnoreExeRegex"]) and bool(re.search(rule["IgnoreExeRegex"], exe, re.I))
+                    print(f"    {'skipped ' if skipped else 'reported'} {kind:10} {name[:60]:45} {exe[:90]:60} {rule['PipeRegex'][:60]}")
+    key = lambda r: (r["Type"], r["PipeName"], str(r["Exe"]), r["Detection"], r["Regex"]["PipeRegex"][:70])
+    old = collect("fixes", "NamedPipes")
+    new = collect("pipes", "NamedPipes")
+    compare("old and new", old, new, key, show=80)
+    for item, count in sorted(collections.Counter(map(key, new)).items()):
+        print(f"    {count}x {item}")
+    print(flush=True)
 
 
 for suite in sys.argv[1:]:

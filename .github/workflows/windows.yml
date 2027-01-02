@@ -1,19 +1,28 @@
 name: Windows Test
 on:
   workflow_dispatch:
+    inputs:
+      suites:
+        description: JSON list of suites to run on windows-2022
+        default: '["evtx"]'
+      systems:
+        description: JSON list of runners for the named pipe check
+        default: '[]'
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   detectraptor:
     name: DetectRaptor ${{ matrix.suite }}
+    if: inputs.suites != '[]'
     runs-on: windows-2022
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        suite: [evtx]
+        suite: ${{ fromJSON(inputs.suites) }}
     env:
       # D: is much faster than C: on the hosted runners.
       GOCACHE: D:\go\cache
@@ -53,6 +62,13 @@ jobs:
         vssadmin.exe create shadow /for=c:
         .\detectraptor-check\events.ps1 new
 
+    - name: Create a Defender detection
+      if: matrix.suite == 'defender'
+      shell: powershell
+      run: |
+        .\detectraptor-check\events.ps1 old
+        .\detectraptor-check\events.ps1 defender
+
     - name: Create test files
       if: matrix.suite != 'evtx'
       shell: powershell
@@ -61,3 +77,78 @@ jobs:
     - name: Compare
       shell: cmd
       run: python -X utf8 detectraptor-check\check.py ${{ matrix.suite }}
+
+  build:
+    name: Build for the named pipe check
+    if: inputs.systems != '[]'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      GOCACHE: D:\go\cache
+      GOMODCACHE: D:\go\mod
+      GOTMPDIR: D:\go\tmp
+    steps:
+    - name: Create the Go directories
+      shell: cmd
+      run: mkdir D:\go\cache D:\go\mod D:\go\tmp
+
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+    - name: Set up Go 1.27
+      uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+      with:
+        go-version: "^1.27.2"
+        cache: false
+
+    - name: Build
+      shell: bash
+      run: |
+        go run make.go -v BasicAssets
+        go run make.go -v WindowsDev
+
+    - name: Keep the binary for the other jobs
+      uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1
+      with:
+        name: velociraptor
+        path: output/velociraptor.exe
+        retention-days: 1
+
+  pipes:
+    name: Named pipes on ${{ matrix.system }}
+    needs: build
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.systems) }}
+    steps:
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+    - name: Get the binary
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh run download ${{ github.run_id }} -n velociraptor -D output
+        .\output\velociraptor.exe version
+
+    - name: Start programs that use named pipes
+      shell: powershell
+      run: .\detectraptor-check\pipes.ps1 programs
+
+    - name: Turn on Sysmon
+      shell: powershell
+      run: .\detectraptor-check\pipes.ps1 sysmon
+
+    - name: Use the pipes
+      shell: powershell
+      run: |
+        Start-Process powershell.exe -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$PWD\detectraptor-check\pipes.ps1", 'serve' -WindowStyle Hidden
+        .\detectraptor-check\pipes.ps1 activity
+
+    - name: Compare
+      shell: pwsh
+      run: python -X utf8 detectraptor-check\check.py pipes
