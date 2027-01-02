@@ -63,4 +63,16 @@ elseif ($Stage -eq 'defender') {
     Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 15 |
         Format-Table TimeCreated, Id, LevelDisplayName -AutoSize
 }
+elseif ($Stage -eq 'sysmon') {
+    # Process creation in the log of the Windows feature Sysmon.
+    foreach ($name in 'Sysmon', 'Sysmon-Service') {
+        if (Get-WindowsOptionalFeature -Online -FeatureName $name -ErrorAction SilentlyContinue) {
+            Enable-WindowsOptionalFeature -Online -FeatureName $name -NoRestart | Format-List RestartNeeded
+        }
+    }
+    Set-Content "$env:RUNNER_TEMP\sysmon.xml" '<Sysmon schemaversion="4.50"><EventFiltering><ProcessCreate onmatch="exclude"/></EventFiltering></Sysmon>'
+    sysmon.exe -accepteula -i "$env:RUNNER_TEMP\sysmon.xml"
+    Write-Commands 'sysmon'
+    cmd.exe /c "echo nothing to see" | Out-Null
+}
 exit 0

@@ -103,6 +103,19 @@ def defender():
           collections.Counter(row["Detection"]["ID"] for row in coverage))
 
 
+def sysmon():
+    time.sleep(20)
+    speed = collect("speed", "Evtx")
+    coverage = collect("coverage", "Evtx")
+    key = lambda row: (row["Detection"]["ID"], row["Channel"], row["EventID"], str(row["Detection"]["HitString"]),
+                       str((row["EventData"] or {}).get("CommandLine"))[:120])
+    compare("speed and coverage", speed, coverage, key, show=60)
+    for row in [row for row in coverage if row["Channel"].startswith("Microsoft-Windows-Sysmon")][:2]:
+        print("   ", json.dumps(row)[:1500])
+    print("    Sysmon events:", vql("SELECT System.EventID.Value AS ID, count() AS N FROM parse_evtx("
+          "filename='C:/Windows/System32/winevt/Logs/Microsoft-Windows-Sysmon%4Operational.evtx') GROUP BY ID"))
+
+
 def amcache():
     master = collect("master", "Amcache")
     names = collect("pr109", "Amcache")

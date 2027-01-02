@@ -69,6 +69,13 @@ jobs:
         .\detectraptor-check\events.ps1 old
         .\detectraptor-check\events.ps1 defender
 
+    - name: Create Sysmon events
+      if: matrix.suite == 'sysmon'
+      shell: powershell
+      run: |
+        .\detectraptor-check\events.ps1 old
+        .\detectraptor-check\events.ps1 sysmon
+
     - name: Create test files
       if: matrix.suite != 'evtx'
       shell: powershell
