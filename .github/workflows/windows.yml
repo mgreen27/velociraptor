@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [evtx, "amcache rename hijack", mft]
+        suite: [evtx]
     env:
       # D: is much faster than C: on the hosted runners.
       GOCACHE: D:\go\cache

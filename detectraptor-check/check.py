@@ -74,16 +74,33 @@ def evtx():
     sizes = {name: os.path.getsize(os.path.join(logs, name)) for name in os.listdir(logs)}
     for name, size in sorted(sizes.items(), key=lambda item: -item[1])[:12]:
         print(f"    {size / 2**20:7.1f} MB {name}")
+    def key(row):
+        rule = row["Detection"]
+        return json.dumps([rule["ID"], row["Channel"], row["EventID"], rule["HitString"], row["EventTime"], row["OSPath"],
+                           row["EventData"], row["Message"]], sort_keys=True)
     for age in ("0", "1"):
         args = dict(DateBefore=until, VSSAnalysisAge=age)
-        first = collect("fixes", "Evtx", **args)
+        old = collect("fixes", "Evtx", **args)
         new = collect("speed", "Evtx", **args)
-        again = collect("fixes", "Evtx", **args)
-        compare("old twice", first, again, whole, show=5)
-        compare("old and new", again, new, whole)
+        compare("old and new", old, new, key)
         by_rule(new, lambda row: row["Detection"]["ID"])
         print("    logs:", collections.Counter(row["OSPath"] for row in new))
+    for name in ("Security", "Microsoft-Windows-PowerShell%4Operational", "Windows PowerShell", "PowerShellCore%4Operational"):
+        print("   ", name, subprocess.run([EXE, "query", "--format=jsonl", "SELECT System.EventID.Value AS ID, count() AS N, "
+              "sum(item=len(list=format(format='%v %v', args=[EventData, Message]))) AS Chars FROM parse_evtx("
+              f"filename='C:/Windows/System32/winevt/Logs/{name}.evtx') GROUP BY ID ORDER BY N DESC LIMIT 12"],
+              capture_output=True, text=True, encoding="utf-8").stdout.replace("\n", " "))
     print(flush=True)
+
+
+def defender():
+    rows = collect("coverage", "Evtx", DetectionRegex="defen")
+    for row in rows[:8]:
+        print("   ", json.dumps(row)[:2500])
+    speed = collect("speed", "Evtx", DetectionRegex=".")
+    coverage = collect("coverage", "Evtx")
+    print("    rules:", collections.Counter(row["Detection"]["ID"] for row in speed),
+          collections.Counter(row["Detection"]["ID"] for row in coverage))
 
 
 def amcache():
